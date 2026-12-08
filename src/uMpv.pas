@@ -17,7 +17,7 @@ unit uMpv;
 interface
 
 uses
-  SysUtils, Classes, BaseUnix, dynlibs,
+  SysUtils, Classes, BaseUnix, dynlibs, uLog,
   Epub.Zip;
 
 type
@@ -34,7 +34,13 @@ type
     FCacheDir: string;
     FHow: string;
     FBookKey: string;
+    FQueue: array of string;   // the book's audio path of each entry in mpv's playlist
+    FChanged: Boolean;
+    FIndexArg: Boolean;        // mpv 0.38 on: loadfile <url> <flags> <index> <options>
+    FVersion: string;
     procedure Command(const AArgs: array of string);
+    function UrlFor(AZip: TEpubZipReader; const AAudioPath: string; out AHow: string): string;
+    procedure LoadFile(const AUrl, AFlags: string; AStart: Double);
     procedure SetProp(const AName, AValue: string);
   public
     { AAudioOut: mpv's --ao ('' = mpv's choice; 'null' = no sound, for
@@ -48,14 +54,24 @@ type
     { Loads AAudioPath of the book (its zip entry AEntry) and plays it from
       AStart seconds (paused when APaused). }
     procedure Load(AZip: TEpubZipReader; const AAudioPath: string; AStart: Double; APaused: Boolean);
+    { Queues AAudioPath after the loaded file, to play from AStart when it
+      ends - mpv opens it ahead and goes on without a gap (gapless-audio,
+      prefetch-playlist). Once per file: nothing when one is queued. }
+    procedure Queue(AZip: TEpubZipReader; const AAudioPath: string; AStart: Double);
+    { True once after mpv went on to the queued file (Loaded is now it). }
+    function TakeChanged: Boolean;
+    { The audio path queued after the loaded one, '' none. }
+    function Queued: string;
     { Seconds into the loaded audio; -1 when nothing plays. }
     function Position: Double;
     procedure Seek(ASeconds: Double);
     procedure SetPaused(AValue: Boolean);
     procedure SetSpeed(AValue: Double);
-    { Reads mpv's events; True when the loaded file played to its end
-      since the last call. }
+    { Reads mpv's events and where its playlist is; True when the loaded
+      file played to its end with nothing queued after it. }
     function TakeEnded: Boolean;
+    { libmpv's version ('mpv 0.40.0'). }
+    property Version: string read FVersion;
     procedure Stop;
     property Loaded: string read FLoaded;
     { How the loaded file is read: 'in place' or 'a copy in the cache'. }
@@ -70,8 +86,10 @@ function LoadMpv(out AError: string): Boolean;
 implementation
 
 const
+  MPV_FORMAT_INT64 = 4;
   MPV_FORMAT_DOUBLE = 5;
   MPV_EVENT_NONE = 0;
+  MPV_EVENT_LOG_MESSAGE = 2;
   MPV_EVENT_END_FILE = 7;
   MPV_END_FILE_REASON_EOF = 0;
   MPV_ERROR_LOADING_FAILED = -13;
@@ -86,6 +104,12 @@ type
     data: Pointer;
   end;
   PMpvEvent = ^TMpvEvent;
+
+  TMpvEventLogMessage = record
+    prefix, level, text: PAnsiChar;
+    log_level: cint;
+  end;
+  PMpvEventLogMessage = ^TMpvEventLogMessage;
 
   TMpvEventEndFile = record
     reason: cint;
@@ -136,6 +160,9 @@ var
   mpv_command: function(ctx: Pointer; args: PPAnsiChar): cint; cdecl;
   mpv_wait_event: function(ctx: Pointer; timeout: Double): PMpvEvent; cdecl;
   mpv_error_string: function(error: cint): PAnsiChar; cdecl;
+  mpv_request_log_messages: function(ctx: Pointer; min_level: PAnsiChar): cint; cdecl;
+  mpv_get_property_string: function(ctx: Pointer; name: PAnsiChar): PAnsiChar; cdecl;
+  mpv_free: procedure(data: Pointer); cdecl;
   mpv_stream_cb_add_ro: function(ctx: Pointer; protocol: PAnsiChar; user_data: Pointer;
     open_fn: TStreamOpenFn): cint; cdecl;
 
@@ -180,6 +207,9 @@ begin
   Get('mpv_command', mpv_command);
   Get('mpv_wait_event', mpv_wait_event);
   Get('mpv_error_string', mpv_error_string);
+  Get('mpv_request_log_messages', mpv_request_log_messages);
+  Get('mpv_get_property_string', mpv_get_property_string);
+  Get('mpv_free', mpv_free);
   Get('mpv_stream_cb_add_ro', mpv_stream_cb_add_ro);
   if Missing <> '' then
   begin
@@ -273,6 +303,10 @@ end;
 { ---- TMpvPlayer ---- }
 
 constructor TMpvPlayer.Create(const AAudioOut, ACacheDir: string);
+var
+  P: PAnsiChar;
+  I, Major, Minor: Integer;
+  V: string;
 begin
   inherited Create;
   FBookFd := -1;
@@ -291,12 +325,35 @@ begin
   mpv_set_option_string(FCtx, 'keep-open', 'no');
   mpv_set_option_string(FCtx, 'pause', 'yes');
   mpv_set_option_string(FCtx, 'hr-seek', 'yes');       // seeks to the clip's time, not a frame near it
+  mpv_set_option_string(FCtx, 'gapless-audio', 'yes');  // the next file of a book straight on
+  mpv_set_option_string(FCtx, 'prefetch-playlist', 'yes');
   if AAudioOut <> '' then
     mpv_set_option_string(FCtx, 'ao', PAnsiChar(AAudioOut));
   if mpv_initialize(FCtx) < 0 then
     raise Exception.Create('mpv_initialize failed');
   if mpv_stream_cb_add_ro(FCtx, 'epubzip', nil, StreamOpen) < 0 then
     raise Exception.Create('mpv_stream_cb_add_ro failed');
+  mpv_request_log_messages(FCtx, 'warn');   // mpv's warnings and errors into the log
+  P := mpv_get_property_string(FCtx, 'mpv-version');
+  if P <> nil then
+  begin
+    FVersion := P;
+    mpv_free(P);
+  end;
+  // 'mpv 0.40.0', 'mpv v0.37.0-...': loadfile takes an index before the
+  // options from 0.38 on (0.37 takes the options third)
+  V := FVersion;
+  I := Pos(' ', V);
+  if I > 0 then
+    V := Copy(V, I + 1, MaxInt);
+  if (V <> '') and (V[1] = 'v') then
+    Delete(V, 1, 1);
+  I := Pos('.', V);
+  Major := StrToIntDef(Copy(V, 1, I - 1), 0);
+  V := Copy(V, I + 1, MaxInt);
+  I := Pos('.', V + '.');
+  Minor := StrToIntDef(Copy(V, 1, I - 1), 0);
+  FIndexArg := (Major > 0) or (Minor >= 38);
 end;
 
 destructor TMpvPlayer.Destroy;
@@ -320,7 +377,7 @@ begin
   P[High(P)] := nil;
   R := mpv_command(FCtx, @P[0]);
   if R < 0 then
-    WriteLn(StdErr, 'mpv: ', AArgs[0], ': ', mpv_error_string(R));
+    Log('mpv: %s: %s', [AArgs[0], mpv_error_string(R)]);
 end;
 
 procedure TMpvPlayer.SetProp(const AName, AValue: string);
@@ -354,19 +411,18 @@ begin
   SliceCount := 0;
 end;
 
-procedure TMpvPlayer.Load(AZip: TEpubZipReader; const AAudioPath: string; AStart: Double; APaused: Boolean);
+function TMpvPlayer.UrlFor(AZip: TEpubZipReader; const AAudioPath: string; out AHow: string): string;
 var
   Idx, I: Integer;
   E: TEpubZipEntry;
   Hdr: array[0..29] of Byte;
-  Url, Local: string;
+  Local: string;
   NameLen, ExtraLen: Integer;
 begin
   Idx := AZip.IndexOf(AAudioPath);
   if Idx < 0 then
     raise Exception.CreateFmt('No audio "%s" in the book', [AAudioPath]);
   E := AZip.Entries[Idx];
-  Url := '';
   if (E.Method = 0) and (E.Flags and 1 = 0) and (FBookFd >= 0)
     and (c_pread(FBookFd, @Hdr[0], 30, E.LocalOffset) = 30)
     and (PLongWord(@Hdr[0])^ = ZIP_LOCAL_HEADER) then
@@ -388,8 +444,8 @@ begin
       Slices[I].Size := E.Size;
       Inc(SliceCount);
     end;
-    Url := 'epubzip://' + IntToStr(I);
-    FHow := 'read in place';
+    Result := 'epubzip://' + IntToStr(I);
+    AHow := 'read in place';
   end
   else
   begin
@@ -402,15 +458,65 @@ begin
       AZip.Extract(AAudioPath, Local + '.part');   // whole, or not there
       RenameFile(Local + '.part', Local);
     end;
-    Url := Local;
-    FHow := 'deflated: a copy in the cache';
+    Result := Local;
+    AHow := 'deflated: a copy in the cache';
   end;
+end;
+
+procedure TMpvPlayer.LoadFile(const AUrl, AFlags: string; AStart: Double);
+var
+  Opt: string;
+begin
+  // the start as the file's own option: a global 'start' would be the
+  // queued file's start too
+  Opt := 'start=' + FormatFloat('0.000', AStart, DotFormat);
+  if FIndexArg then
+    Command(['loadfile', AUrl, AFlags, '-1', Opt])
+  else
+    Command(['loadfile', AUrl, AFlags, Opt]);
+end;
+
+procedure TMpvPlayer.Load(AZip: TEpubZipReader; const AAudioPath: string; AStart: Double; APaused: Boolean);
+var
+  Url, How: string;
+begin
+  Url := UrlFor(AZip, AAudioPath, How);
+  FHow := How;
   FEnded := False;
+  FChanged := False;
   FPaused := APaused;
   SetProp('pause', BoolToStr(APaused, 'yes', 'no'));
-  SetProp('start', FormatFloat('0.000', AStart, DotFormat));
-  Command(['loadfile', Url, 'replace']);
+  LoadFile(Url, 'replace', AStart);   // the playlist: this file alone
+  SetLength(FQueue, 1);
+  FQueue[0] := AAudioPath;
   FLoaded := AAudioPath;
+end;
+
+procedure TMpvPlayer.Queue(AZip: TEpubZipReader; const AAudioPath: string; AStart: Double);
+var
+  Url, How: string;
+begin
+  if (FLoaded = '') or (Length(FQueue) <> 1) then
+    Exit;
+  Url := UrlFor(AZip, AAudioPath, How);
+  LoadFile(Url, 'append', AStart);
+  SetLength(FQueue, 2);
+  FQueue[1] := AAudioPath;
+  Log('audio: %s queued from %.2f s (%s)', [AAudioPath, AStart, How]);
+end;
+
+function TMpvPlayer.Queued: string;
+begin
+  if Length(FQueue) > 1 then
+    Result := FQueue[1]
+  else
+    Result := '';
+end;
+
+function TMpvPlayer.TakeChanged: Boolean;
+begin
+  Result := FChanged;
+  FChanged := False;
 end;
 
 function TMpvPlayer.Position: Double;
@@ -444,15 +550,30 @@ end;
 function TMpvPlayer.TakeEnded: Boolean;
 var
   Ev: PMpvEvent;
+  Pos64: Int64;
 begin
   repeat
     Ev := mpv_wait_event(FCtx, 0);
     if (Ev = nil) or (Ev^.event_id = MPV_EVENT_NONE) then
       Break;
+    if (Ev^.event_id = MPV_EVENT_LOG_MESSAGE) and (Ev^.data <> nil) then
+      Log('mpv %s %s: %s', [PMpvEventLogMessage(Ev^.data)^.level, PMpvEventLogMessage(Ev^.data)^.prefix,
+        TrimRight(PMpvEventLogMessage(Ev^.data)^.text)]);
     if (Ev^.event_id = MPV_EVENT_END_FILE) and (Ev^.data <> nil)
-      and (PMpvEventEndFile(Ev^.data)^.reason = MPV_END_FILE_REASON_EOF) then
-      FEnded := True;
+      and (PMpvEventEndFile(Ev^.data)^.reason = MPV_END_FILE_REASON_EOF) and (Length(FQueue) < 2) then
+      FEnded := True;   // nothing after it: the end (a queued file plays on)
   until False;
+  // mpv went on to the queued file: it is the loaded one now, the one
+  // before is taken off the playlist (it stays one or two long)
+  if (Length(FQueue) > 1) and (mpv_get_property(FCtx, 'playlist-pos', MPV_FORMAT_INT64, @Pos64) >= 0)
+    and (Pos64 >= 1) then
+  begin
+    Command(['playlist-remove', '0']);
+    FQueue[0] := FQueue[1];
+    SetLength(FQueue, 1);
+    FLoaded := FQueue[0];
+    FChanged := True;
+  end;
   Result := FEnded;
   FEnded := False;
 end;
@@ -460,8 +581,9 @@ end;
 procedure TMpvPlayer.Stop;
 begin
   if FLoaded <> '' then
-    Command(['stop']);
+    Command(['stop']);   // the playlist emptied too
   FLoaded := '';
+  FQueue := nil;
   FPaused := True;
 end;
 

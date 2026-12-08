@@ -13,6 +13,9 @@ This file keeps what a session needs that the README does not.
 - A command given to the owner is given in full, with his real folders:
   the Pi 5's repository is `/home/simon/src/fpcReader`, Epubunum in it as
   the submodule `external/Epubunum`.
+- The log is `build/logs/fpcReader.log` (owner, 2026-12-08: "easy to
+  find"; the run before is fpcReader.old.log); uLog writes every line there
+  and to the terminal.
 - The log first: the program's first line says which build ran
   (`fpcReader 0.0.N - built <date> <time> with Free Pascal ... for ...`).
   Ask which build ran before looking for a fault. Every zip sets VERSION
@@ -49,7 +52,49 @@ This file keeps what a session needs that the README does not.
 - Big key codes (SDLK_RIGHT = $4000004F) are never in a Pascal set
   (`Sym in [...]` holds 0..255 only).
 
+## Seen on the Pi 5
+
+- 0.0.2 (2026-12-08 22:39): builds, plays, the highlight in step with the
+  sound. The first page of a first opening was blank: an `<svg>` cover
+  page (lib/ skips svg, so the document has no blocks). 0.0.3: a document
+  without words before the text that shows nothing gets the book's
+  CoverPath, fitted to the view (TPageView.CoverPath).
+
+- The Way of Kings (2.5 GB, one audio file, 385,864 words, 383,450 word
+  clips), 0.0.4 (22:47): FIRST open 14.3 s - book (package + every SMIL)
+  6.4 s, the text and the index 7.4 s, the clip map 0.5 s; then "very
+  quick" from the index. 0.0.5: the open on a thread with a progress
+  screen (as the Delphi reader's uProgressFrame: a title, the book, the
+  step, a bar that creeps within a step).
+- Epubunum 761 on the Pi (23:33, 0.0.5): The Way of Kings' first open
+  15.0 s -> 11.8 s (book 6.9 -> 5.6 s, index 2.4 -> 0.42 s; text 5.2 s,
+  the clip map 0.56 s unchanged); its audio (a 2.5 GB .m4b) read in place.
+  0.0.6 keeps the clip map beside the index (.clipmap: first / last word
+  of each clip, this machine's cache, used only when the book came from
+  its index and the counts fit): 159 -> 4 ms here for 214,492 clips.
+- Profiled (callgrind, a Moby-Dick with all 214,492 words timed - made
+  with EpubConsole --overlay from a timings file of every word): a third
+  of a first open was SaveIndex's PathIndex (TStringList.IndexOf, FPC's
+  AnsiCompareStr, per clip), a tenth EpubClockValue (TryStrToFloat), a
+  fifth freeing the XML trees (RTTI finalisation of every node). The
+  first two fixed in an Epubunum zip (lib/Epub.Book.pas, its number from
+  the owner): the same index bytes, the same clip times (a million clock
+  values compared); 3.5 s -> 2.1 s here. Next, if wanted: the documents'
+  text and the SMIL read on the Pi's four cores (lib/, a larger change).
+
 ## Known, to do
+
+- Gapless (0.0.6): when a file is loaded, the next audio file (from its
+  first clip's time) is appended to mpv's playlist (gapless-audio,
+  prefetch-playlist); TakeEnded follows playlist-pos, makes the next the
+  loaded one and removes the old entry. Each file's start is its own
+  loadfile option (a global 'start' would carry to the queued file);
+  mpv 0.38 on takes an index before the options (the Pi's trixie: mpv
+  v0.40.0; the workspace: 0.37.0) - seen on both. Before: 0.38 s between
+  files (ao null).
+- A deflated audio file is copied out on the window's thread when it is
+  loaded or queued (EPUB audio is stored; a 2.5 GB deflated one would
+  stop the window for minutes). Not done.
 
 - lib/'s CSS matches only the last part of a selector: `div.photo p
   { font-style: italic }` makes every <p> italic (the IDPF Moby-Dick

@@ -28,14 +28,44 @@ program fpcReader;
 uses
   cthreads,     // mpv calls back on its own threads: first, always
   SysUtils, Classes, Math, IniFiles,
-  uSdl, uMpv, uPage,
+  uLog, uSdl, uMpv, uPage,
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.2';
+  VERSION = '0.0.6';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp);
+
+  { A book's opening, on a thread of its own: the window goes on drawing
+    (the progress) while lib/ reads - a first open of a big book is many
+    seconds (The Way of Kings, 2.5 GB, 383,450 clips: 14 s on the Pi 5).
+    The window's thread touches nothing of the job's until it has finished;
+    Stage, StageTicks, Clips and Title are read while it runs (Title under
+    Lock). }
+  TOpenJob = class(TThread)
+  public
+    FileName, IdxFile: string;
+    Book: TEpubBook;
+    Error: string;
+    Stage: LongInt;           // 1 the book, 2 its text, 3 the index, 4 the clips, 5 done
+    StageTicks: QWord;
+    Clips: LongInt;           // known after stage 1 (how long stage 2 may be)
+    Indexed: Boolean;         // an index was there (stage 1 is the whole open)
+    Lock: TRTLCriticalSection;
+    Title: string;
+    TRead, TText, TIndex, TMap: QWord;
+    WordClip, ClipFirst, ClipLast: array of Integer;
+    LastClipOfAudio: TStringList;
+    MapCached: Boolean;       // the clip map read from the cache
+    constructor Create(const AFileName, AIdxFile: string);
+    function ReadClipMap(const AFile: string; AClips, AWords: Integer): Boolean;
+    procedure WriteClipMap(const AFile: string; AWords: Integer);
+    destructor Destroy; override;
+    procedure Execute; override;
+    procedure SetStage(AStage: Integer);
+    function GetTitle: string;
+  end;
 
   TReader = class
   private
@@ -74,6 +104,9 @@ type
     FShotAfter: Double;
     FStartTicks: UInt32;
     FHasSound: Boolean;
+    FOpening: TOpenJob;       // while a book opens
+    FOpenShown: Double;       // the bar's count so far (never backwards)
+    procedure DrawOpening;
     function ImageBytes(const APath: string): TBytes;
     procedure OpenBook(const AFileName: string);
     procedure ShowDocument(ADoc, AWord: Integer; AAtBottom: Boolean = False);
@@ -81,6 +114,7 @@ type
     function ClipFromWord(AWord: Integer): Integer;
     procedure PlayClip(AClip: Integer; APlay: Boolean; AWord: Integer = -1);
     procedure PlayFromWord(AWord: Integer);
+    procedure QueueNext;
     procedure TogglePlay;
     function CurrentClip: Integer;
     procedure UpdateReading;
@@ -102,6 +136,7 @@ type
     procedure SavePlace;
     function TocTitle: string;
     function CurrentWord: Integer;
+    function FirstTextDocument: Integer;
     function TocIndexAt(AWord: Integer): Integer;
     procedure JumpToWord(AWord: Integer);
   public
@@ -137,6 +172,15 @@ begin
       Result[I] := '_';
 end;
 
+function CommandLineText: string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 1 to ParamCount do
+    Result := Result + ' ' + ParamStr(I);
+end;
+
 function BookFileSize(const AFile: string): Int64;
 var
   SR: TSearchRec;
@@ -165,6 +209,206 @@ begin
   FS := DefaultFormatSettings;
   FS.DecimalSeparator := '.';
   Result := FormatFloat(AFmt, AValue, FS);
+end;
+
+{ ---- TOpenJob ---- }
+
+constructor TOpenJob.Create(const AFileName, AIdxFile: string);
+begin
+  FileName := AFileName;
+  IdxFile := AIdxFile;
+  InitCriticalSection(Lock);
+  LastClipOfAudio := TStringList.Create;
+  Stage := 0;
+  inherited Create(False);   // runs at once
+end;
+
+destructor TOpenJob.Destroy;
+begin
+  LastClipOfAudio.Free;   // the book is handed over, not freed here
+  DoneCriticalSection(Lock);
+  inherited;
+end;
+
+procedure TOpenJob.SetStage(AStage: Integer);
+begin
+  StageTicks := GetTickCount64;
+  InterlockedExchange(Stage, AStage);
+end;
+
+function TOpenJob.GetTitle: string;
+begin
+  EnterCriticalSection(Lock);
+  try
+    Result := Title;
+    UniqueString(Result);
+  finally
+    LeaveCriticalSection(Lock);
+  end;
+end;
+
+const
+  CLIPMAP_MAGIC: array[0..3] of AnsiChar = 'FRCM';
+  CLIPMAP_VERSION = 1;
+
+function TOpenJob.ReadClipMap(const AFile: string; AClips, AWords: Integer): Boolean;
+var
+  F: TFileStream;
+  Magic: array[0..3] of AnsiChar;
+  V, NC, NW: Int32;
+begin
+  // this machine's own cache: the counts must fit the book read, else made again
+  Result := False;
+  if not FileExists(AFile) then
+    Exit;
+  try
+    F := TFileStream.Create(AFile, fmOpenRead or fmShareDenyNone);
+    try
+      Magic := '';
+      V := 0;
+      NC := 0;
+      NW := 0;
+      F.ReadBuffer(Magic, SizeOf(Magic));
+      F.ReadBuffer(V, SizeOf(V));
+      F.ReadBuffer(NC, SizeOf(NC));
+      F.ReadBuffer(NW, SizeOf(NW));
+      if (Magic <> CLIPMAP_MAGIC) or (V <> CLIPMAP_VERSION) or (NC <> AClips) or (NW <> AWords)
+        or (F.Size <> 16 + 8 * Int64(AClips)) then
+        Exit;
+      if AClips > 0 then
+      begin
+        F.ReadBuffer(ClipFirst[0], 4 * AClips);
+        F.ReadBuffer(ClipLast[0], 4 * AClips);
+      end;
+      Result := True;
+    finally
+      F.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+procedure TOpenJob.WriteClipMap(const AFile: string; AWords: Integer);
+var
+  F: TFileStream;
+  V, NC, NW: Int32;
+begin
+  try
+    F := TFileStream.Create(AFile + '.part', fmCreate);
+    try
+      V := CLIPMAP_VERSION;
+      NC := Length(ClipFirst);
+      NW := AWords;
+      F.WriteBuffer(CLIPMAP_MAGIC, SizeOf(CLIPMAP_MAGIC));
+      F.WriteBuffer(V, SizeOf(V));
+      F.WriteBuffer(NC, SizeOf(NC));
+      F.WriteBuffer(NW, SizeOf(NW));
+      if NC > 0 then
+      begin
+        F.WriteBuffer(ClipFirst[0], 4 * NC);
+        F.WriteBuffer(ClipLast[0], 4 * NC);
+      end;
+    finally
+      F.Free;
+    end;
+    DeleteFile(AFile);
+    RenameFile(AFile + '.part', AFile);
+  except
+    // a cache: not kept this time
+  end;
+end;
+
+procedure TOpenJob.Execute;
+var
+  T: QWord;
+  S: TStream;
+  I, C, F, L: Integer;
+  ClipArr: TEpubClipArray;
+  MapFile: string;
+begin
+  try
+    // 1. the book: package, contents, the timings (every SMIL)
+    SetStage(1);
+    T := GetTickCount64;
+    Indexed := FileExists(IdxFile);
+    if Indexed then
+    begin
+      S := TMemoryStream.Create;
+      try
+        TMemoryStream(S).LoadFromFile(IdxFile);
+        Book := TEpubBook.CreateIndexed(FileName, S);
+      finally
+        S.Free;
+      end;
+    end
+    else
+      Book := TEpubBook.Create(FileName);
+    TRead := GetTickCount64 - T;
+    EnterCriticalSection(Lock);
+    Title := Book.Title;
+    UniqueString(Title);
+    LeaveCriticalSection(Lock);
+    InterlockedExchange(Clips, Length(Book.Clips));
+    if not Book.FromIndex then
+    begin
+      // 2. every document's text, then 3. the index, for next time
+      SetStage(2);
+      T := GetTickCount64;
+      Book.LoadText;
+      TText := GetTickCount64 - T;
+      SetStage(3);
+      T := GetTickCount64;
+      S := TFileStream.Create(IdxFile + '.part', fmCreate);
+      try
+        Book.SaveIndex(S);
+      finally
+        S.Free;
+      end;
+      DeleteFile(IdxFile);
+      RenameFile(IdxFile + '.part', IdxFile);   // whole, or not there
+      TIndex := GetTickCount64 - T;
+    end;
+    // 4. which clip reads each word: kept beside the index (ClipWords
+    // for every clip was half a second of every open of The Way of Kings)
+    SetStage(4);
+    T := GetTickCount64;
+    ClipArr := Book.Clips;
+    SetLength(ClipFirst, Length(ClipArr));
+    SetLength(ClipLast, Length(ClipArr));
+    MapFile := ChangeFileExt(IdxFile, '.clipmap');
+    MapCached := Book.FromIndex and ReadClipMap(MapFile, Length(ClipArr), Book.WordCount);
+    if not MapCached then
+    begin
+      for C := 0 to High(ClipArr) do
+        if not Book.ClipWords(C, ClipFirst[C], ClipLast[C]) then
+        begin
+          ClipFirst[C] := -1;
+          ClipLast[C] := -1;
+        end;
+      WriteClipMap(MapFile, Book.WordCount);
+    end;
+    SetLength(WordClip, Book.WordCount);
+    for I := 0 to High(WordClip) do
+      WordClip[I] := -1;
+    for C := 0 to High(ClipArr) do
+    begin
+      F := ClipFirst[C];
+      L := ClipLast[C];
+      if (F >= 0) and (L < Length(WordClip)) then
+        for I := F to L do
+          if WordClip[I] < 0 then
+            WordClip[I] := C;
+      // the last clip of each audio file: where the file changes
+      if (C = High(ClipArr)) or (ClipArr[C + 1].AudioPath <> ClipArr[C].AudioPath) then
+        LastClipOfAudio.Values[ClipArr[C].AudioPath] := IntToStr(C);
+    end;
+    TMap := GetTickCount64 - T;
+  except
+    on E: Exception do
+      Error := E.Message;
+  end;
+  SetStage(5);
 end;
 
 { ---- TReader ---- }
@@ -212,65 +456,79 @@ procedure TReader.OpenBook(const AFileName: string);
 var
   T0: QWord;
   IdxFile: string;
-  S: TStream;
   I, C, F, L: Integer;
   Clips: TEpubClipArray;
+  Ev: TSDL_Event;
+  LastDraw: QWord;
+  Job: TOpenJob;
 begin
   T0 := GetTickCount64;
   FBookFile := ExpandFileName(AFileName);
+  Log('opening %s (%d KB)', [FBookFile, BookFileSize(FBookFile) div 1024]);
   // one cache per book as it is (name, size, time): the index (words,
   // clips) and the laid-out chapters
   FBookKey := SafeName(ExtractFileName(FBookFile)) + '-' + IntToStr(BookFileSize(FBookFile)) + '-'
     + IntToStr(FileAge(FBookFile));
   ForceDirectories(FCacheDir);
   IdxFile := IncludeTrailingPathDelimiter(FCacheDir) + FBookKey + '.idx';
-  if FileExists(IdxFile) then
+  // read on a thread; the window shows how far it is (after a moment -
+  // an indexed open is over before the progress would be seen)
+  Job := TOpenJob.Create(FBookFile, IdxFile);
+  FOpening := Job;
+  FOpenShown := 0;
+  LastDraw := 0;
+  Ev := Default(TSDL_Event);
+  while Job.Stage < 5 do
   begin
-    S := TMemoryStream.Create;
-    try
-      TMemoryStream(S).LoadFromFile(IdxFile);
-      FBook := TEpubBook.CreateIndexed(FBookFile, S);
-    finally
-      S.Free;
+    if SDL_WaitEventTimeout(Ev, 30) <> 0 then
+      repeat
+        case Ev.type_ of
+          SDL_QUITEV:
+            FQuit := True;
+          SDL_KEYDOWN:
+            if Ev.key.keysym.sym = SDLK_q then
+              FQuit := True;
+          SDL_WINDOWEVENT:
+            if Ev.window.event in [SDL_WINDOWEVENT_SIZE_CHANGED, SDL_WINDOWEVENT_RESIZED] then
+              Resized;
+        end;
+      until SDL_PollEvent(Ev) = 0;
+    if FQuit then
+    begin
+      // lib/ cannot be stopped inside a step: the program ends around it
+      Log('quit while opening (stage %d) - the index is made next time', [Job.Stage]);
+      LogClose;
+      Halt(0);
     end;
-  end
+    if (GetTickCount64 - T0 > 300) and (GetTickCount64 - LastDraw >= 30) then
+    begin
+      DrawOpening;
+      SDL_RenderPresent(FRenderer);
+      LastDraw := GetTickCount64;
+    end;
+  end;
+  Job.WaitFor;
+  FOpening := nil;
+  if Job.Error <> '' then
+  begin
+    IdxFile := Job.Error;
+    FreeAndNil(Job.Book);
+    Job.Free;
+    raise Exception.Create(IdxFile);
+  end;
+  FBook := Job.Book;
+  FWordClip := Job.WordClip;
+  FClipFirst := Job.ClipFirst;
+  FClipLast := Job.ClipLast;
+  FLastClipOfAudio.Assign(Job.LastClipOfAudio);
+  if Job.Indexed and FBook.FromIndex then
+    Log('times: book %d ms (from the index), clip map %d ms%s', [Job.TRead, Job.TMap,
+      BoolToStr(Job.MapCached, ' (from the cache)', '')])
   else
-    FBook := TEpubBook.Create(FBookFile);
-  if not FBook.FromIndex then
-  begin
-    S := TFileStream.Create(IdxFile, fmCreate);
-    try
-      FBook.SaveIndex(S);
-    finally
-      S.Free;
-    end;
-  end;
+    Log('times: book %d ms, text %d ms, index %d ms, clip map %d ms', [Job.TRead, Job.TText, Job.TIndex, Job.TMap]);
+  Job.Free;
   FBook.LayoutCache := IncludeTrailingPathDelimiter(FCacheDir) + FBookKey;
-  // which clip reads each word
   Clips := FBook.Clips;
-  SetLength(FWordClip, FBook.WordCount);
-  for I := 0 to High(FWordClip) do
-    FWordClip[I] := -1;
-  SetLength(FClipFirst, Length(Clips));
-  SetLength(FClipLast, Length(Clips));
-  FLastClipOfAudio.Clear;
-  for C := 0 to High(Clips) do
-  begin
-    if FBook.ClipWords(C, F, L) then
-    begin
-      FClipFirst[C] := F;
-      FClipLast[C] := L;
-      for I := F to L do
-        if FWordClip[I] < 0 then
-          FWordClip[I] := C;
-    end
-    else
-    begin
-      FClipFirst[C] := -1;
-      FClipLast[C] := -1;
-    end;
-    FLastClipOfAudio.Values[Clips[C].AudioPath] := IntToStr(C);
-  end;
   // where each contents entry starts: its anchor's first word (an empty
   // anchor: the next id that holds words), else its document's first
   SetLength(FTocWords, Length(FBook.Toc));
@@ -297,11 +555,21 @@ begin
   FHasSound := (Length(Clips) > 0) and (FPlayer <> nil);
   if FPlayer <> nil then
     FPlayer.SetBook(FBookFile, FBookKey);
-  WriteLn(Format('%s: "%s" - %d words, %d documents, %d clips over %d audio file(s); opened in %d ms (%s)',
+  Log(Format('%s: "%s" - %d words, %d documents, %d clips over %d audio file(s); opened in %d ms (%s)',
     [ExtractFileName(FBookFile), FBook.Title, FBook.WordCount, Length(FBook.Documents), Length(Clips),
      FLastClipOfAudio.Count, GetTickCount64 - T0, BoolToStr(FBook.FromIndex, 'from the index', 'read, index saved')]));
   SDL_SetWindowTitle(FWindow, PAnsiChar(FBook.Title + ' - fpcReader'));
   FSettings.WriteString('book', 'last', FBookFile);
+end;
+
+function TReader.FirstTextDocument: Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FBook.Documents) do
+    if FBook.Documents[I].WordCount > 0 then
+      Exit(I);
+  Result := High(FBook.Documents);
 end;
 
 function TReader.CurrentWord: Integer;
@@ -366,8 +634,14 @@ begin
     FreeAndNil(FLayout);
     FLayout := FBook.DocumentLayout(ADoc);
     FDoc := ADoc;
+    // a document without words before the text (a cover page): the book's
+    // cover, should the page itself show nothing (an <svg> cover)
+    if (FBook.Documents[ADoc].WordCount = 0) and (ADoc <= FirstTextDocument) then
+      FPage.CoverPath := FBook.CoverPath
+    else
+      FPage.CoverPath := '';
     FPage.SetDocument(FLayout);
-    WriteLn(Format('document %d: %d blocks, %d words, laid out in %d ms (%s)',
+    Log(Format('document %d: %d blocks, %d words, laid out in %d ms (%s)',
       [ADoc, FLayout.BlockCount, FLayout.WordCount, GetTickCount64 - T0,
        BoolToStr(FBook.LastLayoutTimes.Cached, 'from the cache', 'parsed')]));
   end;
@@ -435,7 +709,8 @@ begin
     if FPlayer.Loaded <> C.AudioPath then
     begin
       FPlayer.Load(FBook.Zip, C.AudioPath, Start, not APlay);
-      WriteLn(Format('audio: %s from %.2f s (%s)', [C.AudioPath, Start, FPlayer.How]));
+      Log(Format('audio: %s from %.2f s (%s)', [C.AudioPath, Start, FPlayer.How]));
+      QueueNext;
     end
     else
     begin
@@ -467,6 +742,29 @@ begin
   FDirty := True;
 end;
 
+procedure TReader.QueueNext;
+var
+  C: Integer;
+  Next: TEpubClip;
+begin
+  // the audio file after the loaded one (a LibriVox book's next chapter),
+  // from its first clip, queued in mpv so it follows without a gap
+  if (FPlayer = nil) or (FPlayer.Loaded = '') or (FPlayer.Queued <> '') then
+    Exit;
+  C := StrToIntDef(FLastClipOfAudio.Values[FPlayer.Loaded], -1);
+  if (C < 0) or (C >= High(FBook.Clips)) then
+    Exit;
+  Next := FBook.Clips[C + 1];
+  if Next.AudioPath = FPlayer.Loaded then
+    Exit;
+  try
+    FPlayer.Queue(FBook.Zip, Next.AudioPath, Next.ClipBegin);
+  except
+    on E: Exception do
+      Log('audio: %s not queued: %s', [Next.AudioPath, E.Message]);
+  end;
+end;
+
 procedure TReader.PlayFromWord(AWord: Integer);
 var
   C: Integer;
@@ -480,6 +778,7 @@ begin
     Exit;
   end;
   C := ClipFromWord(AWord);
+  Log('play from word %d: clip %d', [AWord, C]);
   if C < 0 then
   begin
     Toast('No narration from here on');
@@ -492,6 +791,8 @@ procedure TReader.TogglePlay;
 var
   W: Integer;
 begin
+  if (FPlayer <> nil) and (FPlayer.Loaded <> '') then
+    Log('%s at %.2f s of %s', [BoolToStr(FPlayer.Paused, 'play', 'pause'), FPlayer.Position, FPlayer.Loaded]);
   if not FHasSound then
   begin
     PlayFromWord(0);   // says why not
@@ -536,10 +837,17 @@ var
   Key: Int64;
   Clip: TEpubClip;
 begin
-  if (FPlayer = nil) or (FPlayer.Loaded = '') then
+  if FPlayer = nil then
     Exit;
+  if FPlayer.Loaded = '' then
+  begin
+    FPlayer.TakeEnded;   // mpv's messages read (and logged) all the same
+    Exit;
+  end;
   if FPlayer.TakeEnded then
   begin
+    // nothing was queued after it (or the queued file failed)
+    Log('end of %s', [FPlayer.Loaded]);
     // this audio file is done: the clip after its last one
     C := StrToIntDef(FLastClipOfAudio.Values[FPlayer.Loaded], -1);
     if (C >= 0) and (C < High(FBook.Clips)) then
@@ -547,9 +855,15 @@ begin
     else
     begin
       FPlayer.Stop;
+      Log('the end of the narration');
       Toast('The end');
     end;
     Exit;
+  end;
+  if FPlayer.TakeChanged then
+  begin
+    Log('audio: now %s (gapless)', [FPlayer.Loaded]);
+    QueueNext;
   end;
   T := FPlayer.Position;
   if T < 0 then
@@ -613,6 +927,7 @@ end;
 
 procedure TReader.Toast(const AText: string);
 begin
+  Log('shown: ' + AText);
   FToast := AText;
   FToastUntil := SDL_GetTicks() + 1800;
   FDirty := True;
@@ -638,6 +953,7 @@ begin
   if FFontPx <= 0 then
     // first run: about 45 lines on a 1080p screen, never tiny
     FFontPx := EnsureRange(Round(Min(FOutW, FOutH) / 40), 18, 64);
+  Log('size: %dx%d pixels (window %dx%d), text %d px', [FOutW, FOutH, WW, WH, FFontPx]);
   FPage.SetFontPx(FFontPx);
   FFooterH := Round(FFontPx * 1.5);
   FPage.SetSize(FOutW, FOutH - FFooterH);
@@ -922,6 +1238,68 @@ begin
   SDL_DestroyTexture(Tex);
 end;
 
+procedure TReader.DrawOpening;
+const
+  STEPS: array[1..5] of string = ('Reading the book and its timings', 'Reading the text',
+    'Saving an index for next time', 'Matching the words to the narration', 'Ready');
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, W, H, X, Y, St: Integer;
+  Lo, Hi, Tau, Elapsed, P: Double;
+  Title: string;
+begin
+  // as the Delphi reader's progress frame: a title, the book, the step, a
+  // bar and its count; within a long step the count creeps on, ever more
+  // slowly, towards the step's end (lib/ says nothing until a step ends)
+  Th := GetTheme(FThemeIdx);
+  SetDrawRgb(FRenderer, Th.Bg);
+  SDL_RenderClear(FRenderer);
+  St := EnsureRange(FOpening.Stage, 1, 5);
+  if FOpening.Indexed then
+  begin
+    Lo := 0; Hi := 90; Tau := 0.6;
+    if St >= 4 then
+    begin
+      Lo := 90; Hi := 99; Tau := 0.4;
+    end;
+  end
+  else
+    case St of
+      1: begin Lo := 0; Hi := 45; Tau := 3; end;
+      2: begin Lo := 45; Hi := 88; Tau := Max(1.5, FOpening.Clips / 55000); end;
+      3: begin Lo := 88; Hi := 94; Tau := Max(0.5, FOpening.Clips / 400000); end;
+    else
+      Lo := 94; Hi := 99; Tau := Max(0.3, FOpening.Clips / 700000);
+    end;
+  Elapsed := (GetTickCount64 - FOpening.StageTicks) / 1000;
+  P := Lo + (Hi - Lo) * (1 - Exp(-Elapsed / Tau));
+  if P > FOpenShown then
+    FOpenShown := P;
+  Px := Max(14, Round(FFontPx * 0.75));
+  W := Min(FOutW - 2 * Px, Px * 30);
+  H := Px * 8;
+  X := (FOutW - W) div 2;
+  Y := (FOutH - H) div 2;
+  SetDrawRgb(FRenderer, Th.Bar);
+  R := SdlRect(X, Y, W, H);
+  SDL_RenderFillRect(FRenderer, @R);
+  Title := FOpening.GetTitle;
+  if Title = '' then
+    Title := ExtractFileName(FBookFile);
+  DrawText('Opening book', X + Px, Y + Px, Round(Px * 1.15), 5, Th.Fg);
+  DrawText(Title, X + Px, Y + Round(Px * 2.7), Px, 4, Th.Fg, W - 2 * Px);
+  DrawText(STEPS[St], X + Px, Y + Round(Px * 4.2), Round(Px * 0.85), 4, Th.Dim, W - 2 * Px);
+  // the bar
+  SetDrawRgb(FRenderer, Th.MarkUnit);
+  R := SdlRect(X + Px, Y + Round(Px * 6), W - 2 * Px - Px * 4, Px div 2 + 2);
+  SDL_RenderFillRect(FRenderer, @R);
+  SetDrawRgb(FRenderer, Th.Mark);
+  R.w := Round(R.w * FOpenShown / 100);
+  SDL_RenderFillRect(FRenderer, @R);
+  DrawText(IntToStr(Trunc(FOpenShown)) + '%', X + W - Px, Y + Round(Px * 5.6), Round(Px * 0.85), 4, Th.Fg, 0, True);
+end;
+
 procedure TReader.DrawFooter;
 var
   Th: TTheme;
@@ -1086,7 +1464,7 @@ begin
   SetLength(Buf, FOutW * FOutH * 3);
   if SDL_RenderReadPixels(FRenderer, nil, SDL_PIXELFORMAT_RGB24, @Buf[0], FOutW * 3) <> 0 then
   begin
-    WriteLn(StdErr, 'screenshot: ', SDL_GetError());
+    Log('screenshot: %s', [SDL_GetError()]);
     Exit;
   end;
   F := TFileStream.Create(AFile, fmCreate);
@@ -1097,13 +1475,15 @@ begin
   finally
     F.Free;
   end;
-  WriteLn('screenshot: ', AFile);
+  Log('screenshot: ' + AFile);
 end;
 
 procedure TReader.SavePlace;
 var
   W: Integer;
 begin
+  if (FBook <> nil) and (FDoc >= 0) and (FPage <> nil) then
+    Log('quit: place kept');
   if (FBook = nil) or (FDoc < 0) or (FPage = nil) then
     Exit;
   if (FReadingWord >= 0) and FFollowing then
@@ -1181,7 +1561,7 @@ begin
     end
     else if (Arg <> '') and (Arg[1] = '-') then
     begin
-      WriteLn(StdErr, 'Unknown option ', Arg, ' (--help)');
+      WriteLn(StdErr, 'Unknown option ', Arg, ' (--help)');   // before the log
       ExitCode := 2;
       Exit;
     end
@@ -1190,67 +1570,71 @@ begin
     Inc(I);
   end;
   // the log's first line: which build ran
-  WriteLn('fpcReader ', VERSION, ' - built ', {$I %DATE%}, ' ', {$I %TIME%}, ' with Free Pascal ', {$I %FPCVERSION%},
-    ' for ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%});
+  LogOpen;
+  Log('fpcReader ' + VERSION + ' - built ' + {$I %DATE%} + ' ' + {$I %TIME%} + ' with Free Pascal ' + {$I %FPCVERSION%}
+    + ' for ' + {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%});
+  Log('log: ' + LogPath + '; settings: ' + FSettings.FileName + '; cache: ' + FCacheDir);
+  Log('command line:' + CommandLineText);
   if BookArg = '' then
     BookArg := FSettings.ReadString('book', 'last', '');
   if BookArg = '' then
   begin
-    WriteLn(StdErr, 'fpcReader ', VERSION, ': which book? fpcReader book.epub');
+    Log('Which book? fpcReader book.epub');
     ExitCode := 2;
     Exit;
   end;
   if not FileExists(BookArg) then
   begin
-    WriteLn(StdErr, 'No such book: ', BookArg);
+    Log('No such book: ' + BookArg);
     ExitCode := 2;
     Exit;
   end;
 
   if not LoadSdl(Err) then
   begin
-    WriteLn(StdErr, Err);
+    Log(Err);
     ExitCode := 1;
     Exit;
   end;
   if LoadMpv(Err) then
     try
       FPlayer := TMpvPlayer.Create(FAudioOut, FCacheDir);
+      Log('sound: libmpv, ' + FPlayer.Version);
     except
       on E: Exception do
       begin
-        WriteLn(StdErr, 'No sound: ', E.Message);
+        Log('No sound: ' + E.Message);
         FreeAndNil(FPlayer);
       end;
     end
   else
-    WriteLn(StdErr, Err, ' - the book is shown without its sound');
+    Log(Err + ' - the book is shown without its sound');
 
   SDL_SetHint('SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR', '0');
   if SDL_Init(SDL_INIT_VIDEO or SDL_INIT_EVENTS) <> 0 then
   begin
-    WriteLn(StdErr, 'SDL_Init: ', SDL_GetError());
+    Log('SDL_Init: %s', [SDL_GetError()]);
     ExitCode := 1;
     Exit;
   end;
   if TTF_Init() <> 0 then
   begin
-    WriteLn(StdErr, 'TTF_Init: ', SDL_GetError());
+    Log('TTF_Init: %s', [SDL_GetError()]);
     ExitCode := 1;
     Exit;
   end;
   if Assigned(IMG_Init) then
     IMG_Init(IMG_INIT_JPG or IMG_INIT_PNG or IMG_INIT_WEBP)
   else
-    WriteLn('SDL2_image is not installed: pictures are shown as their descriptions (sudo apt install libsdl2-image-2.0-0)');
+    Log('SDL2_image is not installed: pictures are shown as their descriptions (sudo apt install libsdl2-image-2.0-0)');
   FFonts := TFonts.Create;
   if not FFonts.Ready then
   begin
-    WriteLn(StdErr, 'No font found: sudo apt install fonts-dejavu-core fonts-dejavu-extra');
+    Log('No font found: sudo apt install fonts-dejavu-core fonts-dejavu-extra');
     ExitCode := 1;
     Exit;
   end;
-  WriteLn('fonts: ', FFonts.Describe);
+  Log('fonts: ' + FFonts.Describe);
 
   Flags := SDL_WINDOW_RESIZABLE or SDL_WINDOW_ALLOW_HIGHDPI;
   if Full then
@@ -1258,31 +1642,38 @@ begin
   FWindow := SDL_CreateWindow('fpcReader', SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WinW, WinH, Flags);
   if FWindow = nil then
   begin
-    WriteLn(StdErr, 'SDL_CreateWindow: ', SDL_GetError());
+    Log('SDL_CreateWindow: %s', [SDL_GetError()]);
     ExitCode := 1;
     Exit;
   end;
   FRenderer := SDL_CreateRenderer(FWindow, -1, SDL_RENDERER_ACCELERATED or SDL_RENDERER_PRESENTVSYNC);
   if FRenderer = nil then
   begin
-    WriteLn('No accelerated renderer (', SDL_GetError(), '): drawing in software');
+    Log('No accelerated renderer (%s): drawing in software', [SDL_GetError()]);
     FRenderer := SDL_CreateRenderer(FWindow, -1, SDL_RENDERER_SOFTWARE);
   end;
   if FRenderer = nil then
   begin
-    WriteLn(StdErr, 'SDL_CreateRenderer: ', SDL_GetError());
+    Log('SDL_CreateRenderer: %s', [SDL_GetError()]);
     ExitCode := 1;
     Exit;
   end;
+  SDL_GetRendererOutputSize(FRenderer, @FOutW, @FOutH);
+  Log('window: %dx%d pixels%s; video driver %s', [FOutW, FOutH,
+    BoolToStr(Full, ', full screen', ''), SDL_GetCurrentVideoDriver()]);
   FPage := TPageView.Create(FRenderer, FFonts, ImageBytes);
   FPage.SetTheme(GetTheme(FThemeIdx));
 
+  Resized;   // the sizes, for the progress while the book opens
+  SetDrawRgb(FRenderer, GetTheme(FThemeIdx).Bg);   // not a black window until then
+  SDL_RenderClear(FRenderer);
+  SDL_RenderPresent(FRenderer);
   try
     OpenBook(BookArg);
   except
     on E: Exception do
     begin
-      WriteLn(StdErr, BookArg, ': ', E.Message);
+      Log(BookArg + ': ' + E.Message);
       ExitCode := 1;
       Exit;
     end;
@@ -1434,12 +1825,14 @@ begin
     except
       on E: Exception do
       begin
-        WriteLn(StdErr, 'fpcReader: ', E.ClassName, ': ', E.Message);
+        Log('fpcReader: ' + E.ClassName + ': ' + E.Message);
         ExitCode := 1;
       end;
     end;
   finally
     Reader.Free;
+    Log('closed');
+    LogClose;
     if Assigned(TTF_Quit) then
       TTF_Quit();
     if Assigned(SDL_Quit) then

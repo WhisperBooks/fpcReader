@@ -102,11 +102,14 @@ type
     FScroll: Double;
     FTarget: Double;
     FUnitFirst, FUnitLast, FWordFirst, FWordLast: Integer;
+    FCoverPath: string;
     FTop: Integer;                  // the view's top on the screen
     function AddPiece: Integer;
     function AddLine: Integer;
     procedure LayoutBlock(ABlock: Integer; var Y: Integer);
     procedure LayoutImage(ABlock: Integer; var Y: Integer);
+    procedure LayoutCover;
+    function LoadPicture(const APath: string; out AImg: TPageImage): Boolean;
     procedure FreeTextures;
     procedure FreeLineTex(ALine: Integer);
     procedure MakeLineTex(ALine: Integer);
@@ -147,6 +150,10 @@ type
     property Height: Integer read FHeight;
     property FontPx: Integer read FFontPx;
     property Layout: TEpubDocLayout read FLayout;
+    { A picture shown when the document shows nothing else: the book's
+      cover on a cover page the layout cannot draw (an <svg> cover - lib/
+      skips svg). '' = none. Set before SetDocument. }
+    property CoverPath: string read FCoverPath write FCoverPath;
   end;
 
 { The themes: light, sepia, dark. }
@@ -466,37 +473,69 @@ begin
   Result := FFonts.Get(Px, Kind);
 end;
 
+function TPageView.LoadPicture(const APath: string; out AImg: TPageImage): Boolean;
+var
+  Data: TBytes;
+  S: PSDL_Surface;
+begin
+  AImg := Default(TPageImage);
+  Result := False;
+  if not Assigned(IMG_Load_RW) or not Assigned(FLoader) or (APath = '') then
+    Exit;
+  try
+    Data := FLoader(APath);
+  except
+    Data := nil;   // a picture that cannot be read is left out
+  end;
+  if Length(Data) = 0 then
+    Exit;
+  S := IMG_Load_RW(SDL_RWFromConstMem(@Data[0], Length(Data)), 1);
+  if S = nil then
+    Exit;
+  AImg.Tex := SDL_CreateTextureFromSurface(FRenderer, S);
+  SDL_FreeSurface(S);
+  if AImg.Tex = nil then
+    Exit;
+  SDL_QueryTexture(AImg.Tex, nil, nil, @AImg.W, @AImg.H);
+  Result := True;
+end;
+
+procedure TPageView.LayoutCover;
+var
+  Img: TPageImage;
+  L, W, H, Margin: Integer;
+  K: Double;
+begin
+  // the whole view: the picture as large as it fits, in the middle
+  if not LoadPicture(FCoverPath, Img) then
+    Exit;
+  SetLength(FImages, 1);
+  FImages[0] := Img;
+  Margin := Max(8, FFontPx div 2);
+  K := Min((FWidth - 2 * Margin) / Max(1, Img.W), (FHeight - 2 * Margin) / Max(1, Img.H));
+  W := Max(1, Round(Img.W * K));
+  H := Max(1, Round(Img.H * K));
+  L := AddLine;
+  FLines[L].Kind := lkImage;
+  FLines[L].Block := -1;
+  FLines[L].Image := 0;
+  FLines[L].X := (FWidth - W) div 2;
+  FLines[L].W := W;
+  FLines[L].Y := (FHeight - H) div 2;
+  FLines[L].Height := H;
+  FContentHeight := FHeight;
+end;
+
 procedure TPageView.LayoutImage(ABlock: Integer; var Y: Integer);
 var
   Blk: TEpubBlock;
   L, Idx, W, H, MaxH: Integer;
-  Data: TBytes;
-  S: PSDL_Surface;
   Img: TPageImage;
   K: Double;
 begin
   Blk := FLayout.Blocks[ABlock];
-  Img := Default(TPageImage);
+  LoadPicture(Blk.ImagePath, Img);
   Img.Alt := Blk.ImageAlt;
-  if Assigned(IMG_Load_RW) and Assigned(FLoader) then
-  begin
-    try
-      Data := FLoader(Blk.ImagePath);
-    except
-      Data := nil;   // a picture that cannot be read is left out
-    end;
-    if Length(Data) > 0 then
-    begin
-      S := IMG_Load_RW(SDL_RWFromConstMem(@Data[0], Length(Data)), 1);
-      if S <> nil then
-      begin
-        Img.Tex := SDL_CreateTextureFromSurface(FRenderer, S);
-        SDL_FreeSurface(S);
-        if Img.Tex <> nil then
-          SDL_QueryTexture(Img.Tex, nil, nil, @Img.W, @Img.H);
-      end;
-    end;
-  end;
   if (Img.Tex = nil) and (Img.Alt = '') then
     Exit;
   Idx := Length(FImages);
@@ -823,6 +862,8 @@ begin
       FBlockLine[I] := -1;   // nothing shown
   end;
   FContentHeight := Y + Round(FFontPx * 2);
+  if (FLineCount = 0) and (FCoverPath <> '') then
+    LayoutCover;
   if Anchor >= 0 then
     FScroll := WordY(Anchor) + AnchorOff;
   FScroll := EnsureRange(FScroll, 0, MaxScroll);

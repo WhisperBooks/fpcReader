@@ -180,6 +180,7 @@ var
   SDL_GetError: function: PAnsiChar; cdecl;
   SDL_SetHint: function(name, value: PAnsiChar): Integer; cdecl;
   SDL_GetTicks: function: UInt32; cdecl;
+  SDL_GetCurrentVideoDriver: function: PAnsiChar; cdecl;
   SDL_CreateWindow: function(title: PAnsiChar; x, y, w, h: Integer; flags: UInt32): PSDL_Window; cdecl;
   SDL_DestroyWindow: procedure(window: PSDL_Window); cdecl;
   SDL_SetWindowFullscreen: function(window: PSDL_Window; flags: UInt32): Integer; cdecl;
@@ -288,6 +289,7 @@ begin
   Get(LibSdl, 'SDL_GetError', SDL_GetError);
   Get(LibSdl, 'SDL_SetHint', SDL_SetHint);
   Get(LibSdl, 'SDL_GetTicks', SDL_GetTicks);
+  Get(LibSdl, 'SDL_GetCurrentVideoDriver', SDL_GetCurrentVideoDriver);
   Get(LibSdl, 'SDL_CreateWindow', SDL_CreateWindow);
   Get(LibSdl, 'SDL_DestroyWindow', SDL_DestroyWindow);
   Get(LibSdl, 'SDL_SetWindowFullscreen', SDL_SetWindowFullscreen);

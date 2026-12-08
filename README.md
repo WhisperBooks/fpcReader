@@ -69,10 +69,17 @@ submodule, FastMM5, is for Delphi on Windows) fetches it, and after a
 The keyboard's media keys (play, next, previous) work too; a click on the
 bar at the bottom plays / pauses.
 
+The log: `build/logs/fpcReader.log` (the run before: `fpcReader.old.log`)
+- each line timed: which build ran, the libraries and fonts found, the
+window and its video driver, how long the book took to open (and why),
+each chapter laid out, each audio file loaded and how it is read, play /
+pause, mpv's own warnings. The same lines go to the terminal.
+
 Kept between runs: `~/.config/fpcreader/fpcreader.ini` (theme, text size,
 speed, the last book, each book's place). `~/.cache/fpcreader/`: each
 book's index and laid-out chapters (Epubunum's own caches - the second
-opening of a book skips the parse), and copies of audio that a book keeps
+opening of a book skips the parse), its clip map (which clip reads which
+words), and copies of audio that a book keeps
 deflated (rare - EPUB audio is stored; one book's copies at a time).
 
 ## How it works
@@ -89,11 +96,23 @@ deflated (rare - EPUB audio is stored; one book's copies at a time).
 - `src/fpcReader.lpr` - the reader: the book, following the narration,
   keys, the contents, help, places.
 
+A book whose narration is in several audio files (a LibriVox book's
+chapters) plays straight through: the next file is queued in mpv while
+one plays.
+
 A clip may be a whole sentence (the IDPF Moby-Dick sample) or one word
 (books made by EpubBuilder): inside a sentence the word is estimated by
 its length, both for the highlight and for where a clicked word starts.
 
-## Seen working (2026-12-08, before the first build on a Pi)
+## Seen working
+
+ON THE PI 5 (2026-12-08 22:39, the owner; 0.0.2): built, a book played
+with the words lit in step with the sound. Its first page was blank on a
+book's first opening (no place kept yet): the cover page drew its picture
+with `<svg>`, which lib/'s layout leaves out - 0.0.3 shows the book's cover
+there.
+
+In the workspace (2026-12-08, before the Pi):
 
 In the cloud workspace, x86-64 Ubuntu 24.04, Free Pascal 3.2.2, under Xvfb:
 the IDPF Moby-Dick sample (214,492 words) and a copy written by
@@ -105,7 +124,7 @@ help, a place kept. Built for ARM64 too: Debian 13 (trixie) arm64 with
 its own fpc 3.2.2 and libraries, run under qemu - the page, the sound
 across two audio files read in place, the highlight.
 
-NOT YET KNOWN, until it runs on the Pi 5: the speed (the emulator says
-nothing about it), real sound (every test ran with `--ao null`), SDL2 on
-the Pi's desktop (Wayland: SDL2 goes through XWayland unless
-SDL_VIDEODRIVER=wayland is set), and the HDMI monitor's speakers.
+The first opening of a book reads all of it and saves an index; every
+opening after that reads the index (The Way of Kings, 2.5 GB, word-level:
+14 s the first time on the Pi 5, then about a second). From 0.0.5 the
+window shows how far the first opening is.
