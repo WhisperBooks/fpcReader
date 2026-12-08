@@ -11,8 +11,8 @@ This file keeps what a session needs that the README does not.
   root with `unzip -o`: only the files changed since the zip before, each
   zip saying what it goes on top of.
 - A command given to the owner is given in full, with his real folders:
-  the Pi 5's repository is `/home/simon/src/fpcReader`, Epubunum beside it
-  (`/home/simon/src/Epubunum`).
+  the Pi 5's repository is `/home/simon/src/fpcReader`, Epubunum in it as
+  the submodule `external/Epubunum`.
 - The log first: the program's first line says which build ran
   (`fpcReader 0.0.N - built <date> <time> with Free Pascal ... for ...`).
   Ask which build ran before looking for a fault. Every zip sets VERSION
@@ -34,7 +34,9 @@ This file keeps what a session needs that the README does not.
 
 ## Rules of the code
 
-- Epubunum's lib/ is used as it is, from ../Epubunum (never copied in).
+- Epubunum's lib/ is used as it is, from the submodule external/Epubunum
+  (never copied in; since zip 02). build.sh also takes ../Epubunum or
+  EPUBUNUM=... (a working copy of Epubunum's own).
   A fault in lib/ goes to Epubunum (its own zips), not around it here.
 - Every C library is loaded at run time (dynlibs): only runtime packages
   on the Pi. Bindings are written from the libraries' own headers

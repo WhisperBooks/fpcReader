@@ -14,9 +14,9 @@ library, BookManager and the Public library, touch gestures, the HyperPixel.
 
     sudo apt install fpc git libsdl2-2.0-0 libsdl2-ttf-2.0-0 libsdl2-image-2.0-0 libmpv2 fonts-dejavu-core fonts-dejavu-extra
     cd /home/simon/src
-    git clone https://github.com/WhisperBooks/Epubunum.git     # once, beside fpcReader
-    git clone https://github.com/WhisperBooks/fpcReader.git    # once
+    git clone https://github.com/WhisperBooks/fpcReader.git
     cd fpcReader
+    git submodule update --init      # Epubunum, in external/Epubunum
     ./build.sh
     ./build/fpcReader /path/to/book.epub
 
@@ -25,9 +25,15 @@ missing one is named with the apt package that brings it. Without libmpv
 the book is shown without its sound; without SDL2_image pictures are shown
 as their descriptions.
 
-`build.sh` is this line (Epubunum beside fpcReader):
+Epubunum is a submodule: fpcReader builds with the Epubunum commit it
+records. `git submodule update --init` (not `--recursive`: Epubunum's own
+submodule, FastMM5, is for Delphi on Windows) fetches it, and after a
+`git pull` that moved it, brings it up to date. To take Epubunum's latest:
+`git submodule update --remote external/Epubunum`, then commit the change.
 
-    fpc -O2 -Fu../Epubunum/lib -Fi../Epubunum/lib -Fusrc -FUbuild -FEbuild src/fpcReader.lpr
+`build.sh` is this line:
+
+    fpc -O2 -Fuexternal/Epubunum/lib -Fiexternal/Epubunum/lib -Fusrc -FUbuild -FEbuild src/fpcReader.lpr
 
 ## Running
 

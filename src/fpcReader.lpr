@@ -32,7 +32,7 @@ uses
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.1';
+  VERSION = '0.0.2';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp);
