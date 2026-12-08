@@ -1,0 +1,1448 @@
+{ fpcReader - an EpubUnum reader for the Raspberry Pi (step 1: a local
+  book, read and played with the words lit).
+
+  Free Pascal only (no Lazarus): SDL2 + SDL2_ttf (+ SDL2_image) draw,
+  libmpv plays, Epubunum's lib/ reads the book. Every library is loaded at
+  run time.
+
+    fpcReader [options] [book.epub]       (no book: the last one read)
+
+    -f, --fullscreen        full screen (F or F11 switches)
+    --size WxH              the window's size (default 1280x800)
+    --font-px N             text size in pixels (Ctrl +/- changes it)
+    --ao NAME               mpv's audio output (null = no sound)
+    --play                  start playing at once
+    --word N                start at word N of the book
+    --screenshot FILE.ppm   a picture of the screen after --after seconds,
+    --after SECONDS         then quit (a test aid)
+
+  Keys: Space play / pause, Left / Right the clip before / after, Up /
+  Down / PgUp / PgDn / wheel / drag scroll, [ ] chapter before / after,
+  Home / End, Enter play from the top of the page, click a word to play
+  from it, G back to the narration, - = speed, Ctrl - = text size,
+  T theme, C contents, H help, F full screen, Q quit. }
+program fpcReader;
+
+{$mode delphi}{$H+}
+
+uses
+  cthreads,     // mpv calls back on its own threads: first, always
+  SysUtils, Classes, Math, IniFiles,
+  uSdl, uMpv, uPage,
+  Epub.Layout, Epub.Book;
+
+const
+  VERSION = '0.0.1';
+
+type
+  TOverlay = (ovNone, ovContents, ovHelp);
+
+  TReader = class
+  private
+    FWindow: PSDL_Window;
+    FRenderer: PSDL_Renderer;
+    FFonts: TFonts;
+    FPage: TPageView;
+    FPlayer: TMpvPlayer;
+    FBook: TEpubBook;
+    FBookFile, FBookKey: string;
+    FLayout: TEpubDocLayout;
+    FDoc: Integer;
+    FWordClip: array of Integer;          // book word -> clip, -1
+    FClipFirst, FClipLast: array of Integer;
+    FLastClipOfAudio: TStringList;        // audio path -> its last clip
+    FTocWords: array of Integer;          // contents entry -> its first book word, -1
+    FThemeIdx: Integer;
+    FFontPx: Integer;
+    FSpeed: Double;
+    FOutW, FOutH, FFooterH: Integer;
+    FScaleX, FScaleY: Double;
+    FFollowing: Boolean;
+    FReadingWord: Integer;                // book word being read, -1
+    FLastHighlightKey: Int64;
+    FDirty, FQuit: Boolean;
+    FToast: string;
+    FToastUntil: UInt32;
+    FOverlay: TOverlay;
+    FTocSel, FTocTop: Integer;
+    FMouseDown, FDragging: Boolean;
+    FDownX, FDownY, FLastY: Integer;
+    FSettings: TIniFile;
+    FCacheDir: string;
+    FAudioOut: string;
+    FShotFile: string;
+    FShotAfter: Double;
+    FStartTicks: UInt32;
+    FHasSound: Boolean;
+    function ImageBytes(const APath: string): TBytes;
+    procedure OpenBook(const AFileName: string);
+    procedure ShowDocument(ADoc, AWord: Integer; AAtBottom: Boolean = False);
+    procedure ShowWord(AWord: Integer);
+    function ClipFromWord(AWord: Integer): Integer;
+    procedure PlayClip(AClip: Integer; APlay: Boolean; AWord: Integer = -1);
+    procedure PlayFromWord(AWord: Integer);
+    procedure TogglePlay;
+    function CurrentClip: Integer;
+    procedure UpdateReading;
+    procedure Follow(ASmooth: Boolean);
+    procedure Toast(const AText: string);
+    procedure SetSpeed(AValue: Double);
+    procedure Resized;
+    procedure KeyDown(const AKey: TSDL_KeyboardEvent);
+    procedure ContentsKey(ASym: Integer);
+    procedure PageDown(ADir: Integer);
+    procedure DrawText(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AMaxW: Integer = 0;
+      ARight: Boolean = False);
+    function UiWidth(const S: string; APx, AKind: Integer): Integer;
+    procedure DrawFooter;
+    procedure DrawContents;
+    procedure DrawHelp;
+    procedure Render;
+    procedure SaveShot(const AFile: string);
+    procedure SavePlace;
+    function TocTitle: string;
+    function CurrentWord: Integer;
+    function TocIndexAt(AWord: Integer): Integer;
+    procedure JumpToWord(AWord: Integer);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Run;
+  end;
+
+{ ---- helpers ---- }
+
+function HomeDir: string;
+begin
+  Result := GetEnvironmentVariable('HOME');
+  if Result = '' then
+    Result := '/tmp';
+end;
+
+function XdgDir(const AVar, ADefault: string): string;
+begin
+  Result := GetEnvironmentVariable(AVar);
+  if Result = '' then
+    Result := IncludeTrailingPathDelimiter(HomeDir) + ADefault;
+  Result := IncludeTrailingPathDelimiter(Result) + 'fpcreader';
+end;
+
+function SafeName(const S: string): string;
+var
+  I: Integer;
+begin
+  Result := S;
+  for I := 1 to Length(Result) do
+    if not (Result[I] in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.']) then
+      Result[I] := '_';
+end;
+
+function BookFileSize(const AFile: string): Int64;
+var
+  SR: TSearchRec;
+begin
+  Result := 0;
+  if FindFirst(AFile, faAnyFile, SR) = 0 then
+  begin
+    Result := SR.Size;
+    FindClose(SR);
+  end;
+end;
+
+function DotFloat(const S: string; ADefault: Double): Double;
+var
+  FS: TFormatSettings;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  Result := StrToFloatDef(S, ADefault, FS);
+end;
+
+function FloatDot(AValue: Double; const AFmt: string): string;
+var
+  FS: TFormatSettings;
+begin
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+  Result := FormatFloat(AFmt, AValue, FS);
+end;
+
+{ ---- TReader ---- }
+
+constructor TReader.Create;
+begin
+  inherited;
+  FDoc := -1;
+  FReadingWord := -1;
+  FFollowing := True;
+  FScaleX := 1;
+  FScaleY := 1;
+  FLastClipOfAudio := TStringList.Create;
+  FCacheDir := XdgDir('XDG_CACHE_HOME', '.cache');
+  ForceDirectories(XdgDir('XDG_CONFIG_HOME', '.config'));
+  FSettings := TIniFile.Create(IncludeTrailingPathDelimiter(XdgDir('XDG_CONFIG_HOME', '.config')) + 'fpcreader.ini');
+  FThemeIdx := FSettings.ReadInteger('view', 'theme', 0);
+  FFontPx := FSettings.ReadInteger('view', 'fontpx', 0);
+  FSpeed := EnsureRange(DotFloat(FSettings.ReadString('play', 'speed', '1'), 1), 0.5, 3);
+end;
+
+destructor TReader.Destroy;
+begin
+  SavePlace;
+  FreeAndNil(FPlayer);   // its streams read the book's file: first
+  FreeAndNil(FPage);
+  FreeAndNil(FLayout);
+  FreeAndNil(FBook);
+  FreeAndNil(FFonts);
+  FLastClipOfAudio.Free;
+  FSettings.Free;
+  if FRenderer <> nil then
+    SDL_DestroyRenderer(FRenderer);
+  if FWindow <> nil then
+    SDL_DestroyWindow(FWindow);
+  inherited;
+end;
+
+function TReader.ImageBytes(const APath: string): TBytes;
+begin
+  Result := FBook.ReadResource(APath);
+end;
+
+procedure TReader.OpenBook(const AFileName: string);
+var
+  T0: QWord;
+  IdxFile: string;
+  S: TStream;
+  I, C, F, L: Integer;
+  Clips: TEpubClipArray;
+begin
+  T0 := GetTickCount64;
+  FBookFile := ExpandFileName(AFileName);
+  // one cache per book as it is (name, size, time): the index (words,
+  // clips) and the laid-out chapters
+  FBookKey := SafeName(ExtractFileName(FBookFile)) + '-' + IntToStr(BookFileSize(FBookFile)) + '-'
+    + IntToStr(FileAge(FBookFile));
+  ForceDirectories(FCacheDir);
+  IdxFile := IncludeTrailingPathDelimiter(FCacheDir) + FBookKey + '.idx';
+  if FileExists(IdxFile) then
+  begin
+    S := TMemoryStream.Create;
+    try
+      TMemoryStream(S).LoadFromFile(IdxFile);
+      FBook := TEpubBook.CreateIndexed(FBookFile, S);
+    finally
+      S.Free;
+    end;
+  end
+  else
+    FBook := TEpubBook.Create(FBookFile);
+  if not FBook.FromIndex then
+  begin
+    S := TFileStream.Create(IdxFile, fmCreate);
+    try
+      FBook.SaveIndex(S);
+    finally
+      S.Free;
+    end;
+  end;
+  FBook.LayoutCache := IncludeTrailingPathDelimiter(FCacheDir) + FBookKey;
+  // which clip reads each word
+  Clips := FBook.Clips;
+  SetLength(FWordClip, FBook.WordCount);
+  for I := 0 to High(FWordClip) do
+    FWordClip[I] := -1;
+  SetLength(FClipFirst, Length(Clips));
+  SetLength(FClipLast, Length(Clips));
+  FLastClipOfAudio.Clear;
+  for C := 0 to High(Clips) do
+  begin
+    if FBook.ClipWords(C, F, L) then
+    begin
+      FClipFirst[C] := F;
+      FClipLast[C] := L;
+      for I := F to L do
+        if FWordClip[I] < 0 then
+          FWordClip[I] := C;
+    end
+    else
+    begin
+      FClipFirst[C] := -1;
+      FClipLast[C] := -1;
+    end;
+    FLastClipOfAudio.Values[Clips[C].AudioPath] := IntToStr(C);
+  end;
+  // where each contents entry starts: its anchor's first word (an empty
+  // anchor: the next id that holds words), else its document's first
+  SetLength(FTocWords, Length(FBook.Toc));
+  for I := 0 to High(FBook.Toc) do
+  begin
+    FTocWords[I] := -1;
+    C := FBook.Toc[I].Document;
+    if (C < 0) or (C > High(FBook.Documents)) then
+      Continue;
+    FTocWords[I] := FBook.Documents[C].FirstWord;
+    if FBook.Toc[I].Fragment <> '' then
+      for F := 0 to High(FBook.Documents[C].Ids) do
+        if FBook.Documents[C].Ids[F].Id = FBook.Toc[I].Fragment then
+        begin
+          for L := F to High(FBook.Documents[C].Ids) do
+            if FBook.Documents[C].Ids[L].FirstWord >= 0 then
+            begin
+              FTocWords[I] := FBook.Documents[C].Ids[L].FirstWord;
+              Break;
+            end;
+          Break;
+        end;
+  end;
+  FHasSound := (Length(Clips) > 0) and (FPlayer <> nil);
+  if FPlayer <> nil then
+    FPlayer.SetBook(FBookFile, FBookKey);
+  WriteLn(Format('%s: "%s" - %d words, %d documents, %d clips over %d audio file(s); opened in %d ms (%s)',
+    [ExtractFileName(FBookFile), FBook.Title, FBook.WordCount, Length(FBook.Documents), Length(Clips),
+     FLastClipOfAudio.Count, GetTickCount64 - T0, BoolToStr(FBook.FromIndex, 'from the index', 'read, index saved')]));
+  SDL_SetWindowTitle(FWindow, PAnsiChar(FBook.Title + ' - fpcReader'));
+  FSettings.WriteString('book', 'last', FBookFile);
+end;
+
+function TReader.CurrentWord: Integer;
+begin
+  // the word being read while it is followed, else the top of the page
+  if (FReadingWord >= 0) and FFollowing and (FPlayer <> nil) and (FPlayer.Loaded <> '') then
+    Exit(FReadingWord);
+  Result := FPage.FirstVisibleWord;
+  if Result >= 0 then
+    Inc(Result, FBook.Documents[FDoc].FirstWord)
+  else if FDoc >= 0 then
+    Result := FBook.Documents[FDoc].FirstWord;
+end;
+
+function TReader.TocIndexAt(AWord: Integer): Integer;
+var
+  I: Integer;
+begin
+  // the last entry starting at or before AWord (the contents in reading order)
+  Result := -1;
+  for I := 0 to High(FTocWords) do
+    if (FTocWords[I] >= 0) and (FTocWords[I] <= AWord) then
+      Result := I;
+end;
+
+function TReader.TocTitle: string;
+var
+  I: Integer;
+begin
+  I := TocIndexAt(CurrentWord);
+  if I >= 0 then
+    Result := FBook.Toc[I].Title
+  else
+    Result := '';
+end;
+
+procedure TReader.JumpToWord(AWord: Integer);
+var
+  D, Y: Integer;
+begin
+  if (AWord < 0) or (AWord >= FBook.WordCount) then
+    Exit;
+  D := FBook.Words[AWord].Document;
+  ShowDocument(D, -1);
+  Y := FPage.WordY(AWord - FBook.Documents[D].FirstWord);
+  if Y >= 0 then
+    FPage.ScrollTo(Y - FFontPx div 2, False);   // the heading at the top
+  FFollowing := False;
+end;
+
+procedure TReader.ShowDocument(ADoc, AWord: Integer; AAtBottom: Boolean);
+var
+  T0: QWord;
+  Y: Integer;
+begin
+  if (ADoc < 0) or (ADoc > High(FBook.Documents)) then
+    Exit;
+  if ADoc <> FDoc then
+  begin
+    T0 := GetTickCount64;
+    FPage.SetDocument(nil);
+    FreeAndNil(FLayout);
+    FLayout := FBook.DocumentLayout(ADoc);
+    FDoc := ADoc;
+    FPage.SetDocument(FLayout);
+    WriteLn(Format('document %d: %d blocks, %d words, laid out in %d ms (%s)',
+      [ADoc, FLayout.BlockCount, FLayout.WordCount, GetTickCount64 - T0,
+       BoolToStr(FBook.LastLayoutTimes.Cached, 'from the cache', 'parsed')]));
+  end;
+  if AWord >= 0 then
+  begin
+    Y := FPage.WordY(AWord - FBook.Documents[ADoc].FirstWord);
+    if Y >= 0 then
+      FPage.ScrollTo(Y - FPage.Height div 4, False);
+  end
+  else if AAtBottom then
+    FPage.ScrollTo(FPage.MaxScroll, False)
+  else
+    FPage.ScrollTo(0, False);
+  FDirty := True;
+end;
+
+procedure TReader.ShowWord(AWord: Integer);
+begin
+  if (AWord >= 0) and (AWord < FBook.WordCount) then
+    ShowDocument(FBook.Words[AWord].Document, AWord);
+end;
+
+function TReader.ClipFromWord(AWord: Integer): Integer;
+var
+  W: Integer;
+begin
+  // the clip reading AWord, or the next one that reads anything
+  Result := -1;
+  W := Max(0, AWord);
+  while W < Length(FWordClip) do
+  begin
+    if FWordClip[W] >= 0 then
+      Exit(FWordClip[W]);
+    Inc(W);
+  end;
+end;
+
+procedure TReader.PlayClip(AClip: Integer; APlay: Boolean; AWord: Integer);
+var
+  C: TEpubClip;
+  Start: Double;
+  I, Total, Before: Integer;
+begin
+  if (FPlayer = nil) or (AClip < 0) or (AClip > High(FBook.Clips)) then
+    Exit;
+  C := FBook.Clips[AClip];
+  Start := C.ClipBegin;
+  // a word inside a clip of many (a sentence): its time estimated by
+  // length, as the highlight shares the clip out
+  if (AWord > FClipFirst[AClip]) and (AWord <= FClipLast[AClip]) then
+  begin
+    Total := 0;
+    Before := 0;
+    for I := FClipFirst[AClip] to FClipLast[AClip] do
+    begin
+      if I = AWord then
+        Before := Total;
+      Inc(Total, Length(FBook.Words[I].Text) + 1);
+    end;
+    Start := C.ClipBegin + (C.ClipEnd - C.ClipBegin) * Before / Max(1, Total);
+  end
+  else
+    AWord := -1;
+  try
+    if FPlayer.Loaded <> C.AudioPath then
+    begin
+      FPlayer.Load(FBook.Zip, C.AudioPath, Start, not APlay);
+      WriteLn(Format('audio: %s from %.2f s (%s)', [C.AudioPath, Start, FPlayer.How]));
+    end
+    else
+    begin
+      FPlayer.Seek(Start);
+      FPlayer.SetPaused(not APlay);
+    end;
+  except
+    on E: Exception do
+    begin
+      Toast(E.Message);
+      Exit;
+    end;
+  end;
+  FPlayer.SetSpeed(FSpeed);
+  FFollowing := True;
+  // lit at once, before mpv reports the new time
+  FReadingWord := FClipFirst[AClip];
+  if AWord >= 0 then
+    FReadingWord := AWord;
+  if FReadingWord >= 0 then
+  begin
+    if FBook.Words[FReadingWord].Document <> FDoc then
+      ShowWord(FReadingWord);
+    FPage.SetHighlight(FClipFirst[AClip] - FBook.Documents[FDoc].FirstWord, FClipLast[AClip] - FBook.Documents[FDoc].FirstWord,
+      FReadingWord - FBook.Documents[FDoc].FirstWord, FReadingWord - FBook.Documents[FDoc].FirstWord);
+    FLastHighlightKey := Int64(AClip) shl 32 or FReadingWord;
+    Follow(True);
+  end;
+  FDirty := True;
+end;
+
+procedure TReader.PlayFromWord(AWord: Integer);
+var
+  C: Integer;
+begin
+  if not FHasSound then
+  begin
+    if FPlayer = nil then
+      Toast('No sound: libmpv is not installed')
+    else
+      Toast('This book has no narration');
+    Exit;
+  end;
+  C := ClipFromWord(AWord);
+  if C < 0 then
+  begin
+    Toast('No narration from here on');
+    Exit;
+  end;
+  PlayClip(C, True, AWord);
+end;
+
+procedure TReader.TogglePlay;
+var
+  W: Integer;
+begin
+  if not FHasSound then
+  begin
+    PlayFromWord(0);   // says why not
+    Exit;
+  end;
+  if FPlayer.Loaded = '' then
+  begin
+    // nothing loaded: what is on the screen is what plays
+    W := FPage.FirstVisibleWord;
+    if W >= 0 then
+      W := W + FBook.Documents[FDoc].FirstWord;
+    PlayFromWord(W);
+  end
+  else
+  begin
+    FPlayer.SetPaused(not FPlayer.Paused);
+    if not FPlayer.Paused then
+    begin
+      FFollowing := True;
+      Follow(True);
+    end;
+  end;
+  FDirty := True;
+end;
+
+function TReader.CurrentClip: Integer;
+var
+  T: Double;
+begin
+  Result := -1;
+  if (FPlayer = nil) or (FPlayer.Loaded = '') then
+    Exit;
+  T := FPlayer.Position;
+  if T >= 0 then
+    Result := FBook.ClipAt(FPlayer.Loaded, T);
+end;
+
+procedure TReader.UpdateReading;
+var
+  T, Frac: Double;
+  C, W, Base, I, Total, Acc: Integer;
+  Key: Int64;
+  Clip: TEpubClip;
+begin
+  if (FPlayer = nil) or (FPlayer.Loaded = '') then
+    Exit;
+  if FPlayer.TakeEnded then
+  begin
+    // this audio file is done: the clip after its last one
+    C := StrToIntDef(FLastClipOfAudio.Values[FPlayer.Loaded], -1);
+    if (C >= 0) and (C < High(FBook.Clips)) then
+      PlayClip(C + 1, True)
+    else
+    begin
+      FPlayer.Stop;
+      Toast('The end');
+    end;
+    Exit;
+  end;
+  T := FPlayer.Position;
+  if T < 0 then
+    Exit;
+  C := FBook.ClipAt(FPlayer.Loaded, T);
+  if (C < 0) or (FClipFirst[C] < 0) then
+    Exit;
+  Clip := FBook.Clips[C];
+  // the word inside the clip: shared out by length (a clip may be a
+  // sentence; books made by EpubBuilder have a clip a word)
+  W := FClipFirst[C];
+  if FClipLast[C] > FClipFirst[C] then
+  begin
+    Total := 0;
+    for I := FClipFirst[C] to FClipLast[C] do
+      Inc(Total, Length(FBook.Words[I].Text) + 1);
+    Frac := (T - Clip.ClipBegin) / Max(0.001, Clip.ClipEnd - Clip.ClipBegin);
+    Acc := 0;
+    for I := FClipFirst[C] to FClipLast[C] do
+    begin
+      Inc(Acc, Length(FBook.Words[I].Text) + 1);
+      W := I;
+      if Acc / Total > Frac then
+        Break;
+    end;
+  end;
+  Key := Int64(C) shl 32 or W;
+  if Key = FLastHighlightKey then
+    Exit;
+  FLastHighlightKey := Key;
+  FReadingWord := W;
+  if (FBook.Words[W].Document <> FDoc) and FFollowing then
+    ShowDocument(FBook.Words[W].Document, W);
+  if FBook.Words[W].Document = FDoc then
+  begin
+    Base := FBook.Documents[FDoc].FirstWord;
+    FPage.SetHighlight(FClipFirst[C] - Base, FClipLast[C] - Base, W - Base, W - Base);
+  end
+  else
+    FPage.SetHighlight(-1, -1, -1, -1);
+  if FFollowing then
+    Follow(True);
+  FDirty := True;
+end;
+
+procedure TReader.Follow(ASmooth: Boolean);
+var
+  Local, Y, B: Integer;
+begin
+  if (FReadingWord < 0) or (FBook.Words[FReadingWord].Document <> FDoc) then
+    Exit;
+  Local := FReadingWord - FBook.Documents[FDoc].FirstWord;
+  Y := FPage.WordY(Local);
+  B := FPage.WordBottom(Local);
+  if Y < 0 then
+    Exit;
+  // keep the word between a tenth and three quarters of the way down
+  if (Y < FPage.Target + FPage.Height * 0.1) or (B > FPage.Target + FPage.Height * 0.75) then
+    FPage.ScrollTo(Y - FPage.Height * 0.25, ASmooth);
+end;
+
+procedure TReader.Toast(const AText: string);
+begin
+  FToast := AText;
+  FToastUntil := SDL_GetTicks() + 1800;
+  FDirty := True;
+end;
+
+procedure TReader.SetSpeed(AValue: Double);
+begin
+  FSpeed := EnsureRange(Round(AValue * 20) / 20, 0.5, 3);
+  if FPlayer <> nil then
+    FPlayer.SetSpeed(FSpeed);
+  FSettings.WriteString('play', 'speed', FloatDot(FSpeed, '0.00'));
+  Toast('Speed ' + FloatDot(FSpeed, '0.00') + 'x');
+end;
+
+procedure TReader.Resized;
+var
+  WW, WH: Integer;
+begin
+  SDL_GetRendererOutputSize(FRenderer, @FOutW, @FOutH);
+  SDL_GetWindowSize(FWindow, @WW, @WH);
+  FScaleX := FOutW / Max(1, WW);
+  FScaleY := FOutH / Max(1, WH);
+  if FFontPx <= 0 then
+    // first run: about 45 lines on a 1080p screen, never tiny
+    FFontPx := EnsureRange(Round(Min(FOutW, FOutH) / 40), 18, 64);
+  FPage.SetFontPx(FFontPx);
+  FFooterH := Round(FFontPx * 1.5);
+  FPage.SetSize(FOutW, FOutH - FFooterH);
+  Follow(False);
+  FDirty := True;
+end;
+
+procedure TReader.PageDown(ADir: Integer);
+begin
+  if ADir > 0 then
+  begin
+    if FPage.Target >= FPage.MaxScroll - 1 then
+    begin
+      if FDoc < High(FBook.Documents) then
+      begin
+        ShowDocument(FDoc + 1, -1);
+        FFollowing := False;
+      end;
+    end
+    else
+      FPage.ScrollBy(FPage.Height * 0.9, True);
+  end
+  else
+  begin
+    if FPage.Target <= 0 then
+    begin
+      if FDoc > 0 then
+      begin
+        ShowDocument(FDoc - 1, -1, True);
+        FFollowing := False;
+      end;
+    end
+    else
+      FPage.ScrollBy(-FPage.Height * 0.9, True);
+  end;
+  FFollowing := False;
+  FDirty := True;
+end;
+
+procedure TReader.ContentsKey(ASym: Integer);
+var
+  N: Integer;
+begin
+  N := Length(FBook.Toc);
+  case ASym of
+    SDLK_UP: FTocSel := Max(0, FTocSel - 1);
+    SDLK_DOWN: FTocSel := Min(N - 1, FTocSel + 1);
+    SDLK_PAGEUP: FTocSel := Max(0, FTocSel - 10);
+    SDLK_PAGEDOWN: FTocSel := Min(N - 1, FTocSel + 10);
+    SDLK_HOME: FTocSel := 0;
+    SDLK_END: FTocSel := N - 1;
+    SDLK_RETURN, SDLK_KP_ENTER:
+      begin
+        if (FTocSel >= 0) and (FTocSel < N) and (FTocWords[FTocSel] >= 0) then
+        begin
+          if FTocWords[FTocSel] < FBook.WordCount then
+            JumpToWord(FTocWords[FTocSel])
+          else
+            ShowDocument(FBook.Toc[FTocSel].Document, -1);   // a document without words
+          FFollowing := False;
+        end;
+        FOverlay := ovNone;
+      end;
+    SDLK_ESCAPE, SDLK_c, SDLK_q: FOverlay := ovNone;
+  end;
+  FDirty := True;
+end;
+
+procedure TReader.KeyDown(const AKey: TSDL_KeyboardEvent);
+var
+  Sym, C: Integer;
+  Ctrl: Boolean;
+  Line: Double;
+  I: Integer;
+begin
+  Sym := AKey.keysym.sym;
+  Ctrl := AKey.keysym.mod_ and KMOD_CTRL <> 0;
+  if FOverlay = ovContents then
+  begin
+    ContentsKey(Sym);
+    Exit;
+  end;
+  if FOverlay = ovHelp then
+  begin
+    FOverlay := ovNone;
+    FDirty := True;
+    if Sym in [SDLK_ESCAPE, SDLK_h, SDLK_q] then
+      Exit;
+  end;
+  Line := FFontPx * 1.25;
+  case Sym of
+    SDLK_q:
+      FQuit := True;
+    SDLK_ESCAPE:
+      if SDL_GetWindowFlags(FWindow) and SDL_WINDOW_FULLSCREEN <> 0 then
+      begin
+        SDL_SetWindowFullscreen(FWindow, 0);
+        Resized;
+      end;
+    SDLK_f, SDLK_F11:
+      begin
+        if SDL_GetWindowFlags(FWindow) and SDL_WINDOW_FULLSCREEN <> 0 then
+          SDL_SetWindowFullscreen(FWindow, 0)
+        else
+          SDL_SetWindowFullscreen(FWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        Resized;
+      end;
+    SDLK_SPACE, SDLK_AUDIOPLAY:
+      TogglePlay;
+    SDLK_AUDIOSTOP:
+      if FPlayer <> nil then
+        FPlayer.SetPaused(True);
+    SDLK_RETURN, SDLK_KP_ENTER:
+      begin
+        I := FPage.FirstVisibleWord;
+        if I >= 0 then
+          PlayFromWord(I + FBook.Documents[FDoc].FirstWord);
+      end;
+    SDLK_RIGHT, SDLK_LEFT, SDLK_AUDIONEXT, SDLK_AUDIOPREV:
+      if FHasSound and (FPlayer.Loaded <> '') then
+      begin
+        C := CurrentClip;
+        if C < 0 then
+          C := ClipFromWord(FReadingWord);
+        if (Sym = SDLK_RIGHT) or (Sym = SDLK_AUDIONEXT) then
+          Inc(C)
+        else if (FPlayer.Position - FBook.Clips[Max(0, C)].ClipBegin < 0.6) or (Sym = SDLK_AUDIOPREV) then
+          Dec(C);   // a second press goes back one more, as a CD player
+        PlayClip(EnsureRange(C, 0, High(FBook.Clips)), not FPlayer.Paused);
+      end
+      else if (Sym = SDLK_RIGHT) or (Sym = SDLK_AUDIONEXT) then
+        PageDown(1)
+      else
+        PageDown(-1);
+    SDLK_DOWN:
+      begin
+        FPage.ScrollBy(Line * 3, True);
+        FFollowing := False;
+      end;
+    SDLK_UP:
+      begin
+        FPage.ScrollBy(-Line * 3, True);
+        FFollowing := False;
+      end;
+    SDLK_PAGEDOWN:
+      PageDown(1);
+    SDLK_PAGEUP:
+      PageDown(-1);
+    SDLK_HOME:
+      begin
+        FPage.ScrollTo(0, True);
+        FFollowing := False;
+      end;
+    SDLK_END:
+      begin
+        FPage.ScrollTo(FPage.MaxScroll, True);
+        FFollowing := False;
+      end;
+    SDLK_RIGHTBRACKET:
+      if FDoc < High(FBook.Documents) then
+      begin
+        ShowDocument(FDoc + 1, -1);
+        FFollowing := False;
+      end;
+    SDLK_LEFTBRACKET:
+      if FDoc > 0 then
+      begin
+        ShowDocument(FDoc - 1, -1);
+        FFollowing := False;
+      end;
+    SDLK_MINUS, SDLK_KP_MINUS:
+      if Ctrl then
+      begin
+        FFontPx := Max(12, FFontPx - 2);
+        FSettings.WriteInteger('view', 'fontpx', FFontPx);
+        Resized;
+      end
+      else
+        SetSpeed(FSpeed - 0.1);
+    SDLK_EQUALS, SDLK_PLUS, SDLK_KP_PLUS:
+      if Ctrl then
+      begin
+        FFontPx := Min(96, FFontPx + 2);
+        FSettings.WriteInteger('view', 'fontpx', FFontPx);
+        Resized;
+      end
+      else
+        SetSpeed(FSpeed + 0.1);
+    SDLK_0:
+      if Ctrl then
+      begin
+        FFontPx := 0;
+        FSettings.DeleteKey('view', 'fontpx');
+        Resized;
+      end
+      else
+        SetSpeed(1);
+    SDLK_t:
+      begin
+        FThemeIdx := (FThemeIdx + 1) mod ThemeCount;
+        FPage.SetTheme(GetTheme(FThemeIdx));
+        FSettings.WriteInteger('view', 'theme', FThemeIdx);
+        Toast(GetTheme(FThemeIdx).Name);
+      end;
+    SDLK_c:
+      if Length(FBook.Toc) > 0 then
+      begin
+        FOverlay := ovContents;
+        FTocSel := Max(0, TocIndexAt(CurrentWord));
+        FTocTop := -1;
+      end
+      else
+        Toast('This book has no contents');
+    SDLK_h, SDLK_F1:
+      FOverlay := ovHelp;
+    103: // g: back to the narration
+      begin
+        FFollowing := True;
+        if (FReadingWord >= 0) and (FBook.Words[FReadingWord].Document <> FDoc) then
+          ShowWord(FReadingWord);
+        Follow(True);
+      end;
+  end;
+  FDirty := True;
+end;
+
+function TReader.UiWidth(const S: string; APx, AKind: Integer): Integer;
+var
+  W, H: Integer;
+begin
+  W := 0;
+  H := 0;
+  if S <> '' then
+    TTF_SizeUTF8(FFonts.Get(APx, AKind), PAnsiChar(S), @W, @H);
+  Result := W;
+end;
+
+procedure TReader.DrawText(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AMaxW: Integer;
+  ARight: Boolean);
+var
+  Txt: string;
+  Surf: PSDL_Surface;
+  Tex: PSDL_Texture;
+  R: TSDL_Rect;
+begin
+  if S = '' then
+    Exit;
+  Txt := S;
+  if AMaxW > 0 then
+    while (Length(Txt) > 1) and (UiWidth(Txt, APx, AKind) > AMaxW) do
+    begin
+      // cut at a character, not inside one, and say so
+      repeat
+        SetLength(Txt, Length(Txt) - 1);
+      until (Txt = '') or (Ord(Txt[Length(Txt)]) and $C0 <> $80);
+      if Txt <> '' then
+        SetLength(Txt, Length(Txt) - 1);
+      Txt := Txt + '...';
+      if Length(Txt) <= 4 then
+        Break;
+      Txt := Copy(Txt, 1, Length(Txt) - 3);
+      if UiWidth(Txt + '...', APx, AKind) <= AMaxW then
+      begin
+        Txt := Txt + '...';
+        Break;
+      end;
+    end;
+  Surf := TTF_RenderUTF8_Blended(FFonts.Get(APx, AKind), PAnsiChar(Txt), RgbColor(AColor));
+  if Surf = nil then
+    Exit;
+  Tex := SDL_CreateTextureFromSurface(FRenderer, Surf);
+  SDL_FreeSurface(Surf);
+  if Tex = nil then
+    Exit;
+  SDL_QueryTexture(Tex, nil, nil, @R.w, @R.h);
+  if ARight then
+    R.x := X - R.w
+  else
+    R.x := X;
+  R.y := Y;
+  SDL_RenderCopy(FRenderer, Tex, nil, @R);
+  SDL_DestroyTexture(Tex);
+end;
+
+procedure TReader.DrawFooter;
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, Y, W, Pct: Integer;
+  Left, Right, State: string;
+begin
+  Th := GetTheme(FThemeIdx);
+  SetDrawRgb(FRenderer, Th.Bar);
+  R := SdlRect(0, FOutH - FFooterH, FOutW, FFooterH);
+  SDL_RenderFillRect(FRenderer, @R);
+  Px := Max(12, Round(FFontPx * 0.6));
+  Y := FOutH - FFooterH + (FFooterH - TTF_FontHeight(FFonts.Get(Px, 4))) div 2;
+  W := FPage.FirstVisibleWord;
+  if W < 0 then
+    W := 0;
+  Pct := 0;
+  if FBook.WordCount > 0 then
+    Pct := Round(100 * (FBook.Documents[FDoc].FirstWord + W) / FBook.WordCount);
+  if not FHasSound then
+    State := ''
+  else if FPlayer.Loaded = '' then
+    State := 'Space: play'
+  else if FPlayer.Paused then
+    State := 'Paused'
+  else
+    State := 'Playing';
+  if FHasSound then
+  begin
+    State := State + '   ' + FloatDot(FSpeed, '0.0#') + 'x';
+    if (FPlayer.Loaded <> '') and not FFollowing then
+      State := 'G: back to the narration   ' + State;
+  end;
+  Right := State + '   ' + IntToStr(Pct) + '%';
+  Left := FBook.Title;
+  if TocTitle <> '' then
+    Left := Left + '  -  ' + TocTitle;
+  DrawText(Right, FOutW - Px, Y, Px, 4, Th.Dim, 0, True);
+  DrawText(Left, Px, Y, Px, 4, Th.Dim, FOutW - 3 * Px - UiWidth(Right, Px, 4));
+end;
+
+procedure TReader.DrawContents;
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, RowH, Rows, I, Y, X, PanelW, PanelX, PanelY, PanelH: Integer;
+begin
+  Th := GetTheme(FThemeIdx);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_BLEND);
+  SetDrawRgb(FRenderer, 0, 120);
+  R := SdlRect(0, 0, FOutW, FOutH);
+  SDL_RenderFillRect(FRenderer, @R);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_NONE);
+  Px := Max(14, Round(FFontPx * 0.75));
+  RowH := Round(Px * 1.7);
+  PanelW := Min(FOutW - 2 * Px, Px * 40);
+  PanelX := (FOutW - PanelW) div 2;
+  PanelY := Px;
+  PanelH := FOutH - 2 * Px;
+  SetDrawRgb(FRenderer, Th.Bg);
+  R := SdlRect(PanelX, PanelY, PanelW, PanelH);
+  SDL_RenderFillRect(FRenderer, @R);
+  DrawText('Contents', PanelX + Px, PanelY + Px div 2, Round(Px * 1.1), 5, Th.Fg);
+  Rows := Max(1, (PanelH - 3 * RowH) div RowH);
+  if (FTocTop < 0) or (FTocSel < FTocTop) or (FTocSel >= FTocTop + Rows) then
+    FTocTop := FTocSel - Rows div 3;
+  FTocTop := EnsureRange(FTocTop, 0, Max(0, Length(FBook.Toc) - Rows));
+  for I := FTocTop to Min(High(FBook.Toc), FTocTop + Rows - 1) do
+  begin
+    Y := PanelY + 2 * RowH + (I - FTocTop) * RowH;
+    X := PanelX + Px + (Max(1, FBook.Toc[I].Level) - 1) * Px;
+    if I = FTocSel then
+    begin
+      SetDrawRgb(FRenderer, Th.MarkUnit);
+      R := SdlRect(PanelX + Px div 2, Y - (RowH - Px) div 3, PanelW - Px, RowH);
+      SDL_RenderFillRect(FRenderer, @R);
+    end;
+    if I = TocIndexAt(CurrentWord) then
+      DrawText(FBook.Toc[I].Title, X, Y, Px, 5, Th.Fg, PanelX + PanelW - X - Px)
+    else
+      DrawText(FBook.Toc[I].Title, X, Y, Px, 4, Th.Fg, PanelX + PanelW - X - Px);
+  end;
+end;
+
+procedure TReader.DrawHelp;
+const
+  LINES: array[0..15] of string = (
+    'Space  play / pause',
+    'Click a word  play from it',
+    'Enter  play from the top of the page',
+    'Left / Right  the clip before / after',
+    'Up / Down / PgUp / PgDn / wheel / drag  scroll',
+    '[  ]  chapter before / after',
+    'Home / End  top / bottom of the chapter',
+    'G  back to the narration',
+    '-  =  slower / faster   (0: normal)',
+    'Ctrl -  Ctrl =  smaller / larger text   (Ctrl 0: as it was)',
+    'T  theme',
+    'C  contents',
+    'F / F11  full screen',
+    'H / F1  this help',
+    'Q  quit',
+    '');
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, RowH, I, W, H: Integer;
+begin
+  Th := GetTheme(FThemeIdx);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_BLEND);
+  SetDrawRgb(FRenderer, 0, 120);
+  R := SdlRect(0, 0, FOutW, FOutH);
+  SDL_RenderFillRect(FRenderer, @R);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_NONE);
+  Px := Max(14, Round(FFontPx * 0.7));
+  RowH := Round(Px * 1.6);
+  W := Min(FOutW - 2 * Px, Px * 34);
+  H := RowH * (Length(LINES) + 2);
+  SetDrawRgb(FRenderer, Th.Bg);
+  R := SdlRect((FOutW - W) div 2, (FOutH - H) div 2, W, H);
+  SDL_RenderFillRect(FRenderer, @R);
+  DrawText('fpcReader ' + VERSION, R.x + Px, R.y + Px div 2, Round(Px * 1.1), 5, Th.Fg);
+  for I := 0 to High(LINES) do
+    DrawText(LINES[I], R.x + Px, R.y + RowH * (I + 1) + Px div 2, Px, 4, Th.Fg, W - 2 * Px);
+end;
+
+procedure TReader.Render;
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, W: Integer;
+begin
+  Th := GetTheme(FThemeIdx);
+  SetDrawRgb(FRenderer, Th.Bg);
+  SDL_RenderClear(FRenderer);
+  FPage.Draw(0);
+  DrawFooter;
+  if FOverlay = ovContents then
+    DrawContents
+  else if FOverlay = ovHelp then
+    DrawHelp;
+  if (FToast <> '') and (SDL_GetTicks() < FToastUntil) then
+  begin
+    Px := Max(14, Round(FFontPx * 0.7));
+    W := UiWidth(FToast, Px, 4) + 2 * Px;
+    SetDrawRgb(FRenderer, Th.Fg);
+    R := SdlRect((FOutW - W) div 2, FOutH - FFooterH - 3 * Px, W, Round(Px * 1.9));
+    SDL_RenderFillRect(FRenderer, @R);
+    DrawText(FToast, R.x + Px, R.y + Round(Px * 0.35), Px, 4, Th.Bg);
+  end
+  else
+    FToast := '';
+end;
+
+procedure TReader.SaveShot(const AFile: string);
+var
+  Buf: TBytes;
+  F: TFileStream;
+  Hdr: string;
+begin
+  Buf := nil;
+  SetLength(Buf, FOutW * FOutH * 3);
+  if SDL_RenderReadPixels(FRenderer, nil, SDL_PIXELFORMAT_RGB24, @Buf[0], FOutW * 3) <> 0 then
+  begin
+    WriteLn(StdErr, 'screenshot: ', SDL_GetError());
+    Exit;
+  end;
+  F := TFileStream.Create(AFile, fmCreate);
+  try
+    Hdr := Format('P6'#10'%d %d'#10'255'#10, [FOutW, FOutH]);
+    F.WriteBuffer(Hdr[1], Length(Hdr));
+    F.WriteBuffer(Buf[0], Length(Buf));
+  finally
+    F.Free;
+  end;
+  WriteLn('screenshot: ', AFile);
+end;
+
+procedure TReader.SavePlace;
+var
+  W: Integer;
+begin
+  if (FBook = nil) or (FDoc < 0) or (FPage = nil) then
+    Exit;
+  if (FReadingWord >= 0) and FFollowing then
+    W := FReadingWord
+  else
+  begin
+    W := FPage.FirstVisibleWord;
+    if W >= 0 then
+      W := W + FBook.Documents[FDoc].FirstWord;
+  end;
+  if W >= 0 then
+    FSettings.WriteInteger('places', FBookKey, W);
+end;
+
+procedure TReader.Run;
+var
+  Err, BookArg, Arg: string;
+  I, WinW, WinH, StartWord, Timeout, Sym: Integer;
+  Flags: UInt32;
+  Full, PlayAtStart, Animating: Boolean;
+  Ev: TSDL_Event;
+  P: Integer;
+begin
+  WinW := 1280;
+  WinH := 800;
+  Full := False;
+  PlayAtStart := False;
+  StartWord := -1;
+  BookArg := '';
+  FShotAfter := 3;
+  I := 1;
+  while I <= ParamCount do
+  begin
+    Arg := ParamStr(I);
+    if (Arg = '-f') or (Arg = '--fullscreen') then
+      Full := True
+    else if (Arg = '--size') and (I < ParamCount) then
+    begin
+      Inc(I);
+      P := Pos('x', ParamStr(I));
+      WinW := StrToIntDef(Copy(ParamStr(I), 1, P - 1), WinW);
+      WinH := StrToIntDef(Copy(ParamStr(I), P + 1, MaxInt), WinH);
+    end
+    else if (Arg = '--font-px') and (I < ParamCount) then
+    begin
+      Inc(I);
+      FFontPx := StrToIntDef(ParamStr(I), FFontPx);
+    end
+    else if (Arg = '--ao') and (I < ParamCount) then
+    begin
+      Inc(I);
+      FAudioOut := ParamStr(I);
+    end
+    else if Arg = '--play' then
+      PlayAtStart := True
+    else if (Arg = '--word') and (I < ParamCount) then
+    begin
+      Inc(I);
+      StartWord := StrToIntDef(ParamStr(I), -1);
+    end
+    else if (Arg = '--screenshot') and (I < ParamCount) then
+    begin
+      Inc(I);
+      FShotFile := ParamStr(I);
+    end
+    else if (Arg = '--after') and (I < ParamCount) then
+    begin
+      Inc(I);
+      FShotAfter := DotFloat(ParamStr(I), 3);
+    end
+    else if (Arg = '-h') or (Arg = '--help') then
+    begin
+      WriteLn('fpcReader ', VERSION, ' - usage: fpcReader [-f] [--size WxH] [--font-px N] [--ao NAME] [--play] [--word N] [book.epub]');
+      Exit;
+    end
+    else if (Arg <> '') and (Arg[1] = '-') then
+    begin
+      WriteLn(StdErr, 'Unknown option ', Arg, ' (--help)');
+      ExitCode := 2;
+      Exit;
+    end
+    else
+      BookArg := Arg;
+    Inc(I);
+  end;
+  // the log's first line: which build ran
+  WriteLn('fpcReader ', VERSION, ' - built ', {$I %DATE%}, ' ', {$I %TIME%}, ' with Free Pascal ', {$I %FPCVERSION%},
+    ' for ', {$I %FPCTARGETCPU%}, '-', {$I %FPCTARGETOS%});
+  if BookArg = '' then
+    BookArg := FSettings.ReadString('book', 'last', '');
+  if BookArg = '' then
+  begin
+    WriteLn(StdErr, 'fpcReader ', VERSION, ': which book? fpcReader book.epub');
+    ExitCode := 2;
+    Exit;
+  end;
+  if not FileExists(BookArg) then
+  begin
+    WriteLn(StdErr, 'No such book: ', BookArg);
+    ExitCode := 2;
+    Exit;
+  end;
+
+  if not LoadSdl(Err) then
+  begin
+    WriteLn(StdErr, Err);
+    ExitCode := 1;
+    Exit;
+  end;
+  if LoadMpv(Err) then
+    try
+      FPlayer := TMpvPlayer.Create(FAudioOut, FCacheDir);
+    except
+      on E: Exception do
+      begin
+        WriteLn(StdErr, 'No sound: ', E.Message);
+        FreeAndNil(FPlayer);
+      end;
+    end
+  else
+    WriteLn(StdErr, Err, ' - the book is shown without its sound');
+
+  SDL_SetHint('SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR', '0');
+  if SDL_Init(SDL_INIT_VIDEO or SDL_INIT_EVENTS) <> 0 then
+  begin
+    WriteLn(StdErr, 'SDL_Init: ', SDL_GetError());
+    ExitCode := 1;
+    Exit;
+  end;
+  if TTF_Init() <> 0 then
+  begin
+    WriteLn(StdErr, 'TTF_Init: ', SDL_GetError());
+    ExitCode := 1;
+    Exit;
+  end;
+  if Assigned(IMG_Init) then
+    IMG_Init(IMG_INIT_JPG or IMG_INIT_PNG or IMG_INIT_WEBP)
+  else
+    WriteLn('SDL2_image is not installed: pictures are shown as their descriptions (sudo apt install libsdl2-image-2.0-0)');
+  FFonts := TFonts.Create;
+  if not FFonts.Ready then
+  begin
+    WriteLn(StdErr, 'No font found: sudo apt install fonts-dejavu-core fonts-dejavu-extra');
+    ExitCode := 1;
+    Exit;
+  end;
+  WriteLn('fonts: ', FFonts.Describe);
+
+  Flags := SDL_WINDOW_RESIZABLE or SDL_WINDOW_ALLOW_HIGHDPI;
+  if Full then
+    Flags := Flags or SDL_WINDOW_FULLSCREEN_DESKTOP;
+  FWindow := SDL_CreateWindow('fpcReader', SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WinW, WinH, Flags);
+  if FWindow = nil then
+  begin
+    WriteLn(StdErr, 'SDL_CreateWindow: ', SDL_GetError());
+    ExitCode := 1;
+    Exit;
+  end;
+  FRenderer := SDL_CreateRenderer(FWindow, -1, SDL_RENDERER_ACCELERATED or SDL_RENDERER_PRESENTVSYNC);
+  if FRenderer = nil then
+  begin
+    WriteLn('No accelerated renderer (', SDL_GetError(), '): drawing in software');
+    FRenderer := SDL_CreateRenderer(FWindow, -1, SDL_RENDERER_SOFTWARE);
+  end;
+  if FRenderer = nil then
+  begin
+    WriteLn(StdErr, 'SDL_CreateRenderer: ', SDL_GetError());
+    ExitCode := 1;
+    Exit;
+  end;
+  FPage := TPageView.Create(FRenderer, FFonts, ImageBytes);
+  FPage.SetTheme(GetTheme(FThemeIdx));
+
+  try
+    OpenBook(BookArg);
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, BookArg, ': ', E.Message);
+      ExitCode := 1;
+      Exit;
+    end;
+  end;
+  Resized;
+  if StartWord < 0 then
+    StartWord := FSettings.ReadInteger('places', FBookKey, -1);
+  if (StartWord >= 0) and (StartWord < FBook.WordCount) then
+    ShowWord(StartWord)
+  else if Length(FBook.Documents) > 0 then
+    ShowDocument(0, -1);
+  if FPlayer <> nil then
+    FPlayer.SetSpeed(FSpeed);
+  if PlayAtStart then
+  begin
+    if StartWord >= 0 then
+      PlayFromWord(StartWord)
+    else
+      TogglePlay;
+  end;
+
+  FStartTicks := SDL_GetTicks();
+  FDirty := True;
+  Ev := Default(TSDL_Event);
+  while not FQuit do
+  begin
+    Animating := FPage.Animate;
+    UpdateReading;
+    if Animating then
+      FDirty := True;
+    if (FToast <> '') and (SDL_GetTicks() >= FToastUntil) then
+      FDirty := True;
+    if FShotFile <> '' then
+      FDirty := True;   // the test aid's clock is looked at as it draws
+    if FDirty then
+    begin
+      Render;
+      if (FShotFile <> '') and ((SDL_GetTicks() - FStartTicks) / 1000 >= FShotAfter) then
+      begin
+        SaveShot(FShotFile);
+        FQuit := True;
+      end;
+      SDL_RenderPresent(FRenderer);
+      FDirty := Animating;
+    end;
+    Flush(Output);   // the log reaches a pipe or a file as it happens
+    // wait: often while something moves or plays, seldom when nothing does
+    if Animating or ((FPlayer <> nil) and (FPlayer.Loaded <> '') and not FPlayer.Paused) or (FShotFile <> '') then
+      Timeout := 16
+    else
+      Timeout := 250;
+    if SDL_WaitEventTimeout(Ev, Timeout) <> 0 then
+      repeat
+        case Ev.type_ of
+          SDL_QUITEV:
+            FQuit := True;
+          SDL_WINDOWEVENT:
+            if Ev.window.event in [SDL_WINDOWEVENT_SIZE_CHANGED, SDL_WINDOWEVENT_RESIZED] then
+              Resized
+            else
+              FDirty := True;
+          SDL_KEYDOWN:
+            KeyDown(Ev.key);
+          SDL_MOUSEWHEEL:
+            if FOverlay = ovContents then
+            begin
+              if Ev.wheel.y > 0 then
+                ContentsKey(SDLK_UP)
+              else if Ev.wheel.y < 0 then
+                ContentsKey(SDLK_DOWN);
+            end
+            else
+            begin
+              FPage.ScrollBy(-Ev.wheel.y * FFontPx * 1.25 * 3, True);
+              FFollowing := False;
+              FDirty := True;
+            end;
+          SDL_MOUSEBUTTONDOWN:
+            if Ev.button.button = SDL_BUTTON_LEFT then
+            begin
+              FMouseDown := True;
+              FDragging := False;
+              FDownX := Round(Ev.button.x * FScaleX);
+              FDownY := Round(Ev.button.y * FScaleY);
+              FLastY := FDownY;
+            end;
+          SDL_MOUSEMOTION:
+            if FMouseDown and (FOverlay = ovNone) then
+            begin
+              P := Round(Ev.motion.y * FScaleY);
+              if not FDragging and (Abs(P - FDownY) > FFontPx div 2) then
+                FDragging := True;
+              if FDragging then
+              begin
+                FPage.ScrollBy(FLastY - P, False);
+                FLastY := P;
+                FFollowing := False;
+                FDirty := True;
+              end;
+            end;
+          SDL_MOUSEBUTTONUP:
+            if (Ev.button.button = SDL_BUTTON_LEFT) and FMouseDown then
+            begin
+              FMouseDown := False;
+              if not FDragging then
+              begin
+                if FOverlay = ovHelp then
+                  FOverlay := ovNone
+                else if FOverlay = ovContents then
+                begin
+                  // a row of the contents: as Enter on it
+                  P := (FDownY - FFontPx - 2 * Round(Max(14, Round(FFontPx * 0.75)) * 1.7))
+                    div Round(Max(14, Round(FFontPx * 0.75)) * 1.7);
+                  if (P >= 0) and (FTocTop + P <= High(FBook.Toc)) then
+                  begin
+                    FTocSel := FTocTop + P;
+                    ContentsKey(SDLK_RETURN);
+                  end
+                  else
+                    FOverlay := ovNone;
+                end
+                else if FDownY < FOutH - FFooterH then
+                begin
+                  Sym := FPage.WordAt(FDownX, FDownY);
+                  if Sym >= 0 then
+                    PlayFromWord(Sym + FBook.Documents[FDoc].FirstWord);
+                end
+                else
+                  TogglePlay;   // the footer: play / pause
+                FDirty := True;
+              end;
+              FDragging := False;
+            end;
+        end;
+      until SDL_PollEvent(Ev) = 0;
+  end;
+end;
+
+var
+  Reader: TReader;
+begin
+  // C libraries (Mesa, SDL, mpv) do floating point that Free Pascal's
+  // default traps would turn into EInvalidOp: masked, as C expects
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  Reader := TReader.Create;
+  try
+    try
+      Reader.Run;
+    except
+      on E: Exception do
+      begin
+        WriteLn(StdErr, 'fpcReader: ', E.ClassName, ': ', E.Message);
+        ExitCode := 1;
+      end;
+    end;
+  finally
+    Reader.Free;
+    if Assigned(TTF_Quit) then
+      TTF_Quit();
+    if Assigned(SDL_Quit) then
+      SDL_Quit();
+  end;
+end.

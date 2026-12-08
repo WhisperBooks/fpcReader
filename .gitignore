@@ -1,0 +1,6 @@
+build/
+*.ppu
+*.o
+*.or
+*.res
+link*.res
