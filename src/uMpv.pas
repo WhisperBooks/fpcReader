@@ -36,6 +36,7 @@ type
     FBookKey: string;
     FQueue: array of string;   // the book's audio path of each entry in mpv's playlist
     FChanged: Boolean;
+    FPausedAt: QWord;          // GetTickCount64 when paused, 0 playing
     FIndexArg: Boolean;        // mpv 0.38 on: loadfile <url> <flags> <index> <options>
     FVersion: string;
     procedure Command(const AArgs: array of string);
@@ -44,8 +45,10 @@ type
     procedure SetProp(const AName, AValue: string);
   public
     { AAudioOut: mpv's --ao ('' = mpv's choice; 'null' = no sound, for
-      tests). }
-    constructor Create(const AAudioOut, ACacheDir: string);
+      tests). AKeepAlive: silence goes on to the output while paused, so a
+      Bluetooth link is not put to sleep and a resume starts at once
+      (mpv's audio-stream-silence). }
+    constructor Create(const AAudioOut, ACacheDir: string; AKeepAlive: Boolean);
     destructor Destroy; override;
     { The book whose audio is played (its file opened for reading); AKey
       names its copies of deflated audio in the cache (the book as it is:
@@ -77,6 +80,8 @@ type
     { How the loaded file is read: 'in place' or 'a copy in the cache'. }
     property How: string read FHow;
     property Paused: Boolean read FPaused;
+    { Milliseconds since it was paused (0 when playing or nothing loaded). }
+    function PausedFor: QWord;
     property Speed: Double read FSpeed;
   end;
 
@@ -302,7 +307,7 @@ end;
 
 { ---- TMpvPlayer ---- }
 
-constructor TMpvPlayer.Create(const AAudioOut, ACacheDir: string);
+constructor TMpvPlayer.Create(const AAudioOut, ACacheDir: string; AKeepAlive: Boolean);
 var
   P: PAnsiChar;
   I, Major, Minor: Integer;
@@ -327,6 +332,12 @@ begin
   mpv_set_option_string(FCtx, 'hr-seek', 'yes');       // seeks to the clip's time, not a frame near it
   mpv_set_option_string(FCtx, 'gapless-audio', 'yes');  // the next file of a book straight on
   mpv_set_option_string(FCtx, 'prefetch-playlist', 'yes');
+  if AKeepAlive then
+    // the output kept open with silence while paused: PipeWire then does
+    // not suspend a Bluetooth link, whose waking delayed a resume and
+    // could swallow its first syllable (the owner's receiver, 2026-12-09)
+    if mpv_set_option_string(FCtx, 'audio-stream-silence', 'yes') < 0 then
+      Log('mpv: audio-stream-silence refused - the sound closes when paused');
   if AAudioOut <> '' then
     mpv_set_option_string(FCtx, 'ao', PAnsiChar(AAudioOut));
   if mpv_initialize(FCtx) < 0 then
@@ -485,6 +496,10 @@ begin
   FEnded := False;
   FChanged := False;
   FPaused := APaused;
+  if APaused then
+    FPausedAt := GetTickCount64
+  else
+    FPausedAt := 0;
   SetProp('pause', BoolToStr(APaused, 'yes', 'no'));
   LoadFile(Url, 'replace', AStart);   // the playlist: this file alone
   SetLength(FQueue, 1);
@@ -535,8 +550,20 @@ begin
   Command(['seek', FormatFloat('0.000', ASeconds, DotFormat), 'absolute+exact']);
 end;
 
+function TMpvPlayer.PausedFor: QWord;
+begin
+  if FPaused and (FLoaded <> '') and (FPausedAt > 0) then
+    Result := GetTickCount64 - FPausedAt
+  else
+    Result := 0;
+end;
+
 procedure TMpvPlayer.SetPaused(AValue: Boolean);
 begin
+  if AValue and not FPaused then
+    FPausedAt := GetTickCount64
+  else if not AValue then
+    FPausedAt := 0;
   FPaused := AValue;
   SetProp('pause', BoolToStr(AValue, 'yes', 'no'));
 end;

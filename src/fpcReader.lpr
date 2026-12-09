@@ -34,7 +34,7 @@ uses
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.8';
+  VERSION = '0.0.9';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp);
@@ -92,6 +92,8 @@ type
     FFollowing: Boolean;
     FReadingWord: Integer;                // book word being read, -1
     FPlaceWord: Integer;                  // the place kept (opened at; Space resumes there), -1
+    FKeepAlive: Boolean;                  // silence to the output while paused (Bluetooth)
+    FKeepAliveSecs: Integer;              // ... for so long; then the sound is closed
     FLastHighlightKey: Int64;
     FDirty, FQuit: Boolean;
     FToast: string;
@@ -434,6 +436,11 @@ begin
   FThemeIdx := FSettings.ReadInteger('view', 'theme', 0);
   FFontPx := FSettings.ReadInteger('view', 'fontpx', 0);
   FSpeed := EnsureRange(DotFloat(FSettings.ReadString('play', 'speed', '1'), 1), 0.5, 3);
+  // written back so they can be found and changed in the ini
+  FKeepAlive := FSettings.ReadBool('play', 'keepalive', True);
+  FKeepAliveSecs := Max(0, FSettings.ReadInteger('play', 'keepaliveseconds', 300));
+  FSettings.WriteBool('play', 'keepalive', FKeepAlive);
+  FSettings.WriteInteger('play', 'keepaliveseconds', FKeepAliveSecs);
 end;
 
 destructor TReader.Destroy;
@@ -879,6 +886,18 @@ begin
   if FPlayer.Loaded = '' then
   begin
     FPlayer.TakeEnded;   // mpv's messages read (and logged) all the same
+    Exit;
+  end;
+  if FKeepAlive and FPlayer.Paused and (FPlayer.PausedFor > QWord(FKeepAliveSecs) * 1000) then
+  begin
+    // paused a long time: the sound closed (a Bluetooth link, and the
+    // battery, may rest); Space goes on from the word, as after opening
+    Log('paused %d s: the sound closed - Space goes on from word %d', [FKeepAliveSecs, FReadingWord]);
+    if FReadingWord >= 0 then
+      FPlaceWord := FReadingWord;
+    FPlayer.Stop;
+    ShowPlace;
+    FDirty := True;
     Exit;
   end;
   if FPlayer.TakeEnded then
@@ -1651,8 +1670,11 @@ begin
   end;
   if LoadMpv(Err) then
     try
-      FPlayer := TMpvPlayer.Create(FAudioOut, FCacheDir);
-      Log('sound: libmpv, ' + FPlayer.Version);
+      FPlayer := TMpvPlayer.Create(FAudioOut, FCacheDir, FKeepAlive);
+      if FKeepAlive then
+        Log('sound: libmpv, %s; kept open while paused, closed after %d s', [FPlayer.Version, FKeepAliveSecs])
+      else
+        Log('sound: libmpv, %s; closed when paused (keepalive=0)', [FPlayer.Version]);
     except
       on E: Exception do
       begin

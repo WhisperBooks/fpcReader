@@ -78,7 +78,11 @@ each chapter laid out, each audio file loaded and how it is read, play /
 pause, mpv's own warnings. The same lines go to the terminal.
 
 Kept between runs: `~/.config/fpcreader/fpcreader.ini` (theme, text size,
-speed, the last book, each book's place). `~/.cache/fpcreader/`: each
+speed, the last book, each book's place). Two sound settings there:
+`keepalive=1` keeps the sound output open (silence) while paused, so a
+Bluetooth receiver is not put to sleep and play resumes at once;
+`keepaliveseconds=300` closes it after that long paused (Space then goes
+on from the same word). `keepalive=0`: closed at every pause. `~/.cache/fpcreader/`: each
 book's index and laid-out chapters (Epubunum's own caches - the second
 opening of a book skips the parse), its clip map (which clip reads which
 words), and copies of audio that a book keeps

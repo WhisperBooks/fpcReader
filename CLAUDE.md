@@ -109,6 +109,24 @@ This file keeps what a session needs that the README does not.
   smallest) - no 32-bit (armhf) build, so no pread64 for books over
   2 GB on 32-bit.
 
+- 0.0.9: THE SOUND KEPT OPEN WHILE PAUSED (mpv audio-stream-silence;
+  the owner's receiver: a UGREEN Bluetooth 5.3 AUX adapter - codecs not
+  stated, probably SBC). Resume was slow and could lose a syllable when
+  PipeWire suspended the Bluetooth link. Closed after keepaliveseconds
+  (300) paused - Space then goes on from the word (FPlaceWord). ini:
+  [play] keepalive=1, keepaliveseconds=300 (written back so they can be
+  found). The PAUSE's lag is the receiver's buffer - nothing to do from
+  the Pi. Seen in the workspace only (ao null: mpv warns "The
+  --audio-stream-silence option is set" - ao_null's own warning); NOT YET
+  ON BLUETOOTH.
+- FFMPEG (the owner 00:29: "Wouldn't this be better with ffmpeg like the
+  others do?"): told mpv IS FFmpeg underneath (libavcodec / libavformat)
+  plus the output (PipeWire / Pulse / ALSA), the pitch-kept speed, gapless,
+  exact seeks, the EPUB's audio read in place and the output's delay
+  allowed for; TFFMpegAPI is Delphi only - direct FFmpeg = new FPC
+  bindings + an output + time-stretch. Kept mpv; only if the other
+  readers' behaviour is needed somewhere mpv cannot be tuned.
+
 ## Known, to do
 
 - Gapless (0.0.6): when a file is loaded, the next audio file (from its
@@ -144,3 +162,69 @@ This file keeps what a session needs that the README does not.
   several audio files (how the multi-file case was tested).
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
+
+## Session handover (2026-12-09 00:3x, after fpcReader 09) - READ THIS FIRST
+
+The first session (2026-12-08 21:28 - 2026-12-09 00:3x) asked "could we
+make a version of the reader that plays on a Pi via FPC?" and built it:
+zips fpcReader 01 - 09, Epubunum 761 and 762.
+
+WHERE IT STANDS
+- fpcReader 0.0.9 delivered (09 on top of 08). Seen on the Pi 5 up to
+  0.0.7 / 0.0.8 (the owner pushes from the Pi: `/home/simon/src/fpcReader`,
+  Epubunum as the submodule external/Epubunum, at 762).
+- Epubunum: 761 (two first-open speedups) and 762 (the first open on
+  every core) - both {$ifdef FPC} only, Delphi unchanged; pushed. Next
+  Epubunum zip: 763. Epubunum's own rules (its CLAUDE.md): EpubUnum-NN-
+  topic.zip, the PACKAGE REBUILD banner when lib/ changes, uVersion and
+  "Last number used" each zip, the zip before's section to
+  archive/CLAUDE.025, pasdoc_check / project_check, no unzip commands.
+  The owner: "Any modifications to EpubEnum must not break existing
+  readers so #ifdef fpc them" and "If the speedups help Delphi make a
+  note" (both noted there).
+- Open: the play / pause lag over Bluetooth (asked: which control, how
+  long, HDMI too) and 0.0.9's keep-alive on the owner's receiver.
+
+NEXT (the owner's order, 2026-12-08 / 09)
+1. THE PI ZERO 2 W + HYPERPIXEL 4 - arrives 2026-12-09 afternoon. 64-bit
+   Raspberry Pi OS (Lite likely: SDL2's KMS/DRM driver, no desktop); the
+   same aarch64 binary built on the Pi 5. To do: the HyperPixel's
+   overlay (`dtoverlay=vc4-kms-dpi-hyperpixel4`, I2C off - Pimoroni's
+   page); TOUCH (SDL turns taps and drags into mouse events already:
+   click a word, drag to scroll work; a play button, a flick, a rotated
+   screen's touches); the BACKLIGHT on / off only (blank when idle -
+   /sys/class/backlight, permissions); Bluetooth sound (no DAC: the
+   HyperPixel takes the GPIO; Wi-Fi and Bluetooth share one 2.4 GHz
+   radio); 512 MB (a long document is laid out whole when shown - lay
+   out near the screen first, as TEpubView does, if it is slow there).
+2. Later: the library (a book list), BookManager / the link
+   (Epubunum's notes/Link-protocol.md; fpcBookManager is the server).
+- NOT: the Pi Zero W (no 32-bit build).
+
+HOW IT WAS TESTED HERE (the cloud workspace; rebuild it as needed)
+- fpc 3.2.2 from apt; SDL2 / SDL2_ttf / SDL2_image / libmpv2 / fonts /
+  xvfb / xdotool / imagemagick from apt. Epubunum cloned beside, linked
+  as external/Epubunum. Build: the fpc line in README.
+- Screens: `xvfb-run -a -s "-screen 0 1280x800x24" build/fpcReader
+  --ao null --screenshot F.ppm --after S book.epub`; key scenarios with
+  Xvfb :N + xdotool key/mousemove/click + `xwd -root | convert`.
+- ARM64: `debootstrap --arch=arm64 --variant=minbase --include=fpc,
+  libsdl2-2.0-0,libsdl2-ttf-2.0-0,libsdl2-image-2.0-0,libmpv2,
+  fonts-dejavu-core,fonts-dejavu-extra,xvfb,xauth trixie /srv/a64
+  http://deb.debian.org/debian` (it ends "failure configuring" a -dev
+  package - fpc and the libraries work); qemu-user-static; binfmt LOST
+  BETWEEN COMMANDS: `mount -t binfmt_misc binfmt_misc
+  /proc/sys/fs/binfmt_misc; cat /usr/lib/binfmt.d/qemu-aarch64.conf >
+  /proc/sys/fs/binfmt_misc/register`; bind proc, sys, dev, dev/pts;
+  chroot. ~10x slower: never for timings. mpv there is v0.40.0 (the
+  Pi's).
+- Books: the IDPF samples (github.com/IDPF/epub3-samples: 30/moby-dick-mo,
+  30/childrens-literature; pack: `zip -X0 x.epub mimetype` then the
+  rest); EpubConsole --clip-timings and --overlay ... --audio A --audio B
+  for a two-audio-file book (ffmpeg from `pip install imageio-ffmpeg` to
+  cut the audio); a timings file of all 214,492 words for a word-level
+  Moby-Dick (Python one-liner, 0.3 s a word); an <svg> cover copy.
+- Same-result checks for lib/: SaveIndex bytes against the old lib's,
+  clock values old vs new; Delphi's view of a unit = its {$ifdef FPC}
+  branches taken out, nesting followed (a small Python script), diffed.
+
