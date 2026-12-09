@@ -37,11 +37,11 @@ program fpcReader;
 uses
   cthreads,     // mpv calls back on its own threads: first, always
   SysUtils, Classes, Math, IniFiles,
-  uLog, uSdl, uMpv, uPage, uBacklight, uReaderTables,
+  uLog, uSdl, uMpv, uPage, uBacklight, uReaderTables, uLibrary, DateUtils,
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.17';
+  VERSION = '0.0.18';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp, ovMenu, ovAbout);
@@ -54,6 +54,7 @@ type
   end;
 
   THighlight = (hlWord, hlPhrase, hlSentence);
+  TLibOrder = (loRecent, loTitle, loAuthor, loYear, loGenre);
 
   { A book's opening, on a thread of its own: the window goes on drawing
     (the progress) while lib/ reads - a first open of a big book is many
@@ -124,6 +125,21 @@ type
     FHighlight: THighlight;               // Highlighting: Word, Phrase, Sentence
     FHighTrailing, FHighWord: Boolean;    // ... Trailing (up to the word), the word in its own colour
     FSentDoc, FSentFirst, FSentLast: Integer;   // the sentence last found (book words)
+    // the library (Epubunum's ui-design 1 and 3): Downloaded so far
+    FInLibrary: Boolean;                  // the library shown (no book open)
+    FLib: TLibBookArray;                  // its books, in their order
+    FLibSel: Integer;                     // the cover chosen (always one when there are books)
+    FLibWant: string;                     // the file to choose when the books come in
+    FLibScroll, FLibTarget: Double;       // the grid's scroll, and where it is going
+    FLibRects: array of TSDL_Rect;        // each cover's place in the grid (the grid's own y)
+    FLibContentH, FLibBarH, FLibGap: Integer;
+    FLibOrder: TLibOrder;
+    FLibColumns: Integer;                 // 0 = Auto (the screen's rule), else 3 - 12
+    FLibBig: Boolean;                     // Current book larger
+    FLibFolders: TStringList;             // the Books folders
+    FLibScan: TLibraryScan;               // reading the books
+    FLibScanTicks: QWord;
+    FLibCurrent: string;                  // the book read last (its file): the double cover
     FTocRowY0, FTocRowH, FTocRows, FTocDragAcc: Integer;
     FTocWidest, FTocWidestPx: Integer;    // the contents' widest entry, at that text size
     FBacklight: TBacklight;
@@ -185,6 +201,21 @@ type
     procedure SentenceOf(AWord: Integer; out AFirst, ALast: Integer);
     procedure HighlightAt(AWord, AClip: Integer);
     procedure Relight;
+    function EnterBook(const AFile: string; AStartWord: Integer; APlay: Boolean): Boolean;
+    procedure CloseBook;
+    procedure ShowLibrary;
+    procedure StartScan;
+    procedure PollScan;
+    procedure SortLibrary;
+    procedure LayoutLibrary;
+    function LibAnimate: Boolean;
+    procedure LibScrollToSel(ASmooth: Boolean);
+    procedure LibCoverTex(I: Integer);
+    procedure FreeLibTextures(AAll: Boolean);
+    procedure DrawLibrary;
+    procedure LibraryKey(ASym: Integer);
+    procedure LibraryTap(X, Y: Integer);
+    procedure OpenFromLibrary;
     procedure DrawIcon(AKind: Integer; X, Y, ASize: Integer; AColor: Cardinal);
     function Playing: Boolean;
     procedure GoDark(const AWhy: string);
@@ -246,16 +277,6 @@ begin
   if Result = '' then
     Result := IncludeTrailingPathDelimiter(HomeDir) + ADefault;
   Result := IncludeTrailingPathDelimiter(Result) + 'fpcreader';
-end;
-
-function SafeName(const S: string): string;
-var
-  I: Integer;
-begin
-  Result := S;
-  for I := 1 to Length(Result) do
-    if not (Result[I] in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.']) then
-      Result[I] := '_';
 end;
 
 function CommandLineText: string;
@@ -540,6 +561,30 @@ begin
   FHighTrailing := FSettings.ReadBool('view', 'highlightTrailing', False);
   FHighWord := FSettings.ReadBool('view', 'highlightWord', True);
   FSentDoc := -1;
+  // the library: its Books folders (the Delphi desktop reader's, and any
+  // named in the ini, ';' between them), its order and its look
+  FLibFolders := TStringList.Create;
+  FLibFolders.StrictDelimiter := True;
+  FLibFolders.Delimiter := ';';
+  FLibFolders.DelimitedText := FSettings.ReadString('library', 'folders', DefaultBooksFolder);
+  if FLibFolders.Count = 0 then
+    FLibFolders.Add(DefaultBooksFolder);
+  FSettings.WriteString('library', 'folders', FLibFolders.DelimitedText);
+  S := LowerCase(FSettings.ReadString('library', 'order', 'recent'));
+  FLibOrder := loRecent;
+  if S = 'title' then
+    FLibOrder := loTitle
+  else if S = 'author' then
+    FLibOrder := loAuthor
+  else if S = 'year' then
+    FLibOrder := loYear
+  else if S = 'genre' then
+    FLibOrder := loGenre;
+  FLibColumns := FSettings.ReadInteger('library', 'columns', 0);
+  if (FLibColumns <> 0) and ((FLibColumns < 3) or (FLibColumns > 12)) then
+    FLibColumns := 0;
+  FLibBig := FSettings.ReadBool('library', 'currentlarger', True);
+  FLibSel := 0;
   FFontPx := FSettings.ReadInteger('view', 'fontpx', 0);
   // the text flows to the width (no setting): 0.0.11's line width gone
   FSettings.DeleteKey('view', 'columnem');
@@ -576,6 +621,13 @@ begin
   FLastClipOfAudio.Free;
   FSettings.Free;
   FreeAndNil(FBacklight);   // on again, if it was put out
+  if FLibScan <> nil then
+  begin
+    FLibScan.WaitFor;
+    FreeAndNil(FLibScan);
+  end;
+  FreeLibTextures(True);
+  FLibFolders.Free;
   if FCanvas <> nil then
     SDL_DestroyTexture(FCanvas);
   if FRenderer <> nil then
@@ -605,8 +657,7 @@ begin
   Log('opening %s (%d KB)', [FBookFile, BookFileSize(FBookFile) div 1024]);
   // one cache per book as it is (name, size, time): the index (words,
   // clips) and the laid-out chapters
-  FBookKey := SafeName(ExtractFileName(FBookFile)) + '-' + IntToStr(BookFileSize(FBookFile)) + '-'
-    + IntToStr(FileAge(FBookFile));
+  FBookKey := BookKeyOf(FBookFile);
   ForceDirectories(FCacheDir);
   IdxFile := IncludeTrailingPathDelimiter(FCacheDir) + FBookKey + '.idx';
   // read on a thread; the window shows how far it is (after a moment -
@@ -699,7 +750,7 @@ begin
      FLastClipOfAudio.Count, GetTickCount64 - T0, BoolToStr(FBook.FromIndex, 'from the index', 'read, index saved')]));
   // the build in the caption: which one runs, seen at a glance
   SDL_SetWindowTitle(FWindow, PAnsiChar(FBook.Title + ' - fpcReader ' + VERSION));
-  FSettings.WriteString('book', 'last', FBookFile);
+  FSettings.DeleteKey('book', 'last');   // 0.0.17 and before: the book opened at the start
 end;
 
 function TReader.PlaceVisible: Boolean;
@@ -1290,6 +1341,11 @@ begin
     FFooterH := Max(FFooterH, FTouchPx);
   FPage.SetSize(FOutW, FOutH - FFooterH);
   Follow(False);
+  if FInLibrary then
+  begin
+    LayoutLibrary;
+    LibScrollToSel(False);
+  end;
   FDirty := True;
 end;
 
@@ -1585,10 +1641,40 @@ begin
     if Ctrl or (Sym = SDLK_ESCAPE) or (Sym = SDLK_h) or (Sym = SDLK_q) then
       Exit;
   end;
+  if FInLibrary then
+  begin
+    // the library's keys: the arrows choose a cover, Enter opens it
+    case Sym of
+      SDLK_q: FQuit := True;
+      SDLK_m: OpenMenu;
+      SDLK_t: NextTheme;
+      SDLK_h, SDLK_F1: FOverlay := ovHelp;
+      SDLK_ESCAPE:
+        if SDL_GetWindowFlags(FWindow) and SDL_WINDOW_FULLSCREEN <> 0 then
+        begin
+          SDL_SetWindowFullscreen(FWindow, 0);
+          Resized;
+        end;
+      SDLK_f, SDLK_F11:
+        begin
+          if SDL_GetWindowFlags(FWindow) and SDL_WINDOW_FULLSCREEN <> 0 then
+            SDL_SetWindowFullscreen(FWindow, 0)
+          else
+            SDL_SetWindowFullscreen(FWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
+          Resized;
+        end;
+    else
+      LibraryKey(Sym);
+    end;
+    FDirty := True;
+    Exit;
+  end;
   Line := FFontPx * 1.25;
   case Sym of
     SDLK_q:
       FQuit := True;
+    SDLK_BACKSPACE:
+      ShowLibrary;   // B / Backspace: the library (Epubunum 3c)
     SDLK_ESCAPE:
       if SDL_GetWindowFlags(FWindow) and SDL_WINDOW_FULLSCREEN <> 0 then
       begin
@@ -1980,7 +2066,7 @@ end;
 
 procedure TReader.DrawHelp;
 const
-  KEYS: array[0..15] of string = (
+  KEYS: array[0..16] of string = (
     'Space  play / pause',
     'Click a word  play from it',
     'Enter  play from the top of the page',
@@ -1995,6 +2081,7 @@ const
     'M  the menu (Esc, Backspace or a right click: back)',
     'F / F11  full screen',
     'H / F1  this help',
+    'Backspace  the library',
     'Q  quit',
     '');
   TOUCH: array[0..8] of string = (
@@ -2007,6 +2094,23 @@ const
     'Idle, the screen goes dark; a tap wakes it',
     '(the sound goes on)',
     '');
+  LIBKEYS: array[0..8] of string = (
+    'The library: the books in the Books folders',
+    'Arrows  the cover chosen',
+    'Enter  open it (a click on a cover too)',
+    'PgUp / PgDn, Home / End, the wheel  move',
+    'M  the menu (Settings: the order, the columns)',
+    'T  theme      F / F11  full screen',
+    'H / F1  this help      Q  quit',
+    'In a book, Backspace comes back here',
+    '');
+  LIBTOUCH: array[0..5] of string = (
+    'The library: the books in the Books folders',
+    'Tap a cover  open the book',
+    'Drag  scroll (a flick goes on)',
+    'The bar at the top  the menu',
+    'In a book, the menu''s Library comes back here',
+    '');
 var
   Th: TTheme;
   R: TSDL_Rect;
@@ -2014,7 +2118,11 @@ var
 
   function Line(AIdx: Integer): string;
   begin
-    if FTouch then
+    if FInLibrary and FTouch then
+      Result := LIBTOUCH[AIdx]
+    else if FInLibrary then
+      Result := LIBKEYS[AIdx]
+    else if FTouch then
       Result := TOUCH[AIdx]
     else
       Result := KEYS[AIdx];
@@ -2027,7 +2135,11 @@ begin
   R := SdlRect(0, 0, FOutW, FOutH);
   SDL_RenderFillRect(FRenderer, @R);
   SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_NONE);
-  if FTouch then
+  if FInLibrary and FTouch then
+    N := Length(LIBTOUCH)
+  else if FInLibrary then
+    N := Length(LIBKEYS)
+  else if FTouch then
     N := Length(TOUCH)
   else
     N := Length(KEYS);
@@ -2061,10 +2173,17 @@ begin
   // this reader: a desktop's, in a book (state 3); "finger" is the touch
   // layout (the Zero 2 W's HyperPixel). Not a phone / TV build (touch, tv),
   // no library yet (library, book, folders), no debug.
-  Result := not ((mcTouch in AWhen) or (mcTv in AWhen) or (mcBook in AWhen) or (mcFolders in AWhen)
-    or (mcLibrary in AWhen) or (mcDebug in AWhen));
+  // the states (6): 1 the library, 2 the library with a cover chosen (a
+  // library with books always has one, 3.5), 3 a book
+  Result := not ((mcTouch in AWhen) or (mcTv in AWhen) or (mcFolders in AWhen) or (mcDebug in AWhen));
   if Result and (mcFinger in AWhen) then
     Result := FTouch;
+  if Result and (mcLibrary in AWhen) then
+    Result := FInLibrary;
+  if Result and (mcPage in AWhen) then
+    Result := not FInLibrary;
+  if Result and (mcBook in AWhen) then
+    Result := FInLibrary and (Length(FLib) > 0);
 end;
 
 function SubIndex(ARow: TMenuRow): Integer;
@@ -2083,7 +2202,9 @@ var
   Item: TMenuItem;
 begin
   Result := nil;
-  if AMenu = mrNone then
+  if (AMenu = mrNone) and FInLibrary then
+    N := Length(MENU_LIBRARY)
+  else if AMenu = mrNone then
     N := Length(MENU_PAGE)
   else
   begin
@@ -2094,7 +2215,9 @@ begin
   end;
   for I := 0 to N - 1 do
   begin
-    if AMenu = mrNone then
+    if (AMenu = mrNone) and FInLibrary then
+      Item := MENU_LIBRARY[I]
+    else if AMenu = mrNone then
       Item := MENU_PAGE[I]
     else
       Item := MENU_SUB_ITEMS[MENU_SUBS[SubIndex(AMenu)].First + I];
@@ -2110,12 +2233,15 @@ end;
 function TReader.RowCanDo(ARow: TMenuRow): Boolean;
 begin
   case ARow of
-    mrResume, mrAbout, mrExit, mrSize, mrTheme, mrHighlight, mrHighType, mrHighWord, mrControls:
+    mrResume, mrAbout, mrExit, mrSize, mrTheme, mrHighlight, mrHighType, mrHighWord, mrControls,
+    mrSort, mrColumns, mrBigBook, mrLibrary:
       Result := True;
     mrContents:
-      Result := Length(FBook.Toc) > 0;
+      Result := (FBook <> nil) and (Length(FBook.Toc) > 0);
     mrSpeed:
       Result := FHasSound;
+    mrOpenBook:
+      Result := FInLibrary and (FLibSel >= 0) and (FLibSel <= High(FLib)) and (FLib[FLibSel].Failed = '');
   else
     // a submenu: when it has a row; any other row: not in this reader yet
     if SubIndex(ARow) >= 0 then
@@ -2128,6 +2254,7 @@ end;
 function TReader.RowValue(ARow: TMenuRow): string;
 const
   HL: array[THighlight] of string = ('Word', 'Phrase', 'Sentence');
+  LIBORDER: array[TLibOrder] of string = ('Recent', 'Title', 'Author', 'Year', 'Genre');
 begin
   case ARow of
     mrSpeed: Result := FloatDot(FSpeed, '0.0#') + 'x';
@@ -2136,6 +2263,13 @@ begin
     mrHighlight: Result := HL[FHighlight];
     mrHighType: Result := BoolToStr(FHighTrailing, 'Trailing', 'All');
     mrHighWord: Result := BoolToStr(FHighWord, 'On', 'Off');
+    mrSort: Result := LIBORDER[FLibOrder];
+    mrColumns:
+      if FLibColumns = 0 then
+        Result := 'Auto'
+      else
+        Result := IntToStr(FLibColumns);
+    mrBigBook: Result := BoolToStr(FLibBig, 'On', 'Off');
   else
     Result := '';
   end;
@@ -2144,6 +2278,10 @@ end;
 procedure TReader.RowStep(ARow: TMenuRow; ADir: Integer);
 const
   HL: array[THighlight] of string = ('word', 'phrase', 'sentence');
+  LIBORDER: array[TLibOrder] of string = ('Recent', 'Title', 'Author', 'Year', 'Genre');
+var
+  W: string;
+  I: Integer;
 begin
   // a value row: Left / Right (a tap: the side of the value)
   case ARow of
@@ -2167,6 +2305,41 @@ begin
         FHighWord := not FHighWord;
         FSettings.WriteBool('view', 'highlightWord', FHighWord);
         Relight;
+      end;
+    mrSort, mrColumns, mrBigBook:
+      begin
+        // the library drawn again, the chosen cover kept on its book
+        if mrSort = ARow then
+          FLibOrder := TLibOrder((Ord(FLibOrder) + ADir + 5) mod 5)
+        else if mrBigBook = ARow then
+          FLibBig := not FLibBig
+        else if FLibColumns = 0 then
+        begin
+          if ADir > 0 then
+            FLibColumns := 3
+          else
+            FLibColumns := 12;
+        end
+        else
+        begin
+          FLibColumns := FLibColumns + ADir;
+          if (FLibColumns < 3) or (FLibColumns > 12) then
+            FLibColumns := 0;
+        end;
+        FSettings.WriteString('library', 'order', LowerCase(LIBORDER[FLibOrder]));
+        FSettings.WriteInteger('library', 'columns', FLibColumns);
+        FSettings.WriteBool('library', 'currentlarger', FLibBig);
+        if (FLibSel >= 0) and (FLibSel <= High(FLib)) then
+          W := FLib[FLibSel].FileName
+        else
+          W := '';
+        FreeLibTextures(True);
+        SortLibrary;
+        for I := 0 to High(FLib) do
+          if FLib[I].FileName = W then
+            FLibSel := I;
+        LayoutLibrary;
+        LibScrollToSel(False);
       end;
   end;
   FDirty := True;
@@ -2203,6 +2376,12 @@ begin
           FReturnToMenu := True;
         end;
       mrExit: FQuit := True;
+      mrOpenBook:
+        begin
+          CloseMenus;
+          OpenFromLibrary;
+        end;
+      mrLibrary: ShowLibrary;
     end;
   FDirty := True;
 end;
@@ -2336,10 +2515,10 @@ begin
     // the HyperPixel: large words, rows tighter, so a page's menu (7 rows)
     // fits its 480 without scrolling
     Px := Round(FUiPx * 0.75);
-    RowH := Round(Px * 1.9);
+    RowH := Round(Px * 1.75);
     if RowH < FTouchPx * 4 div 5 then
       RowH := FTouchPx * 4 div 5;   // a finger's row
-    TitleH := Round(Px * 2.0);
+    TitleH := Round(Px * 1.9);
   end;
   if Px < 14 then
     Px := 14;
@@ -2359,7 +2538,8 @@ begin
   BoxW := BoxWidth(BoxW);
   // rows shown: all (the aim is 8, none scrolling); a short screen scrolls
   Shown := Length(Rows);
-  while (Shown > 1) and (TitleH + Shown * RowH + FootH > FOutH - Px) do
+  // (the aim's 8 rows fit the HyperPixel's 480: a finger cannot scroll a menu)
+  while (Shown > 1) and (TitleH + Shown * RowH + FootH > FOutH - 8) do
     Dec(Shown);
   Top := 0;
   if Sel >= Shown then
@@ -2370,7 +2550,17 @@ begin
   SDL_RenderFillRect(FRenderer, @FMenuBox);
   // the title: the book (cut at its subtitle when long), or the
   // submenu's row's words; under it the box's bar
-  if FMenuStack[Lv].Menu = mrNone then
+  if (FMenuStack[Lv].Menu = mrNone) and FInLibrary then
+  begin
+    // the library's menu: titled with the cover chosen (state 2), else
+    // the library
+    if (FLibSel >= 0) and (FLibSel <= High(FLib)) then
+      Title := FLib[FLibSel].Title
+    else
+      Title := 'Library : Downloaded';
+    Title := TitleForBox(Title, UiWidth(Title, Round(Px * 1.1), 5) <= BoxW - 2 * Px);
+  end
+  else if FMenuStack[Lv].Menu = mrNone then
   begin
     Title := FBook.Title;
     Title := TitleForBox(Title, UiWidth(Title, Round(Px * 1.1), 5) <= BoxW - 2 * Px);
@@ -2515,7 +2705,9 @@ begin
         end;
       end;
   else
-    if Y < FOutH - FFooterH then
+    if FInLibrary then
+      LibraryTap(X, Y)
+    else if Y < FOutH - FFooterH then
     begin
       I := FPage.WordAt(X, Y);
       if I >= 0 then
@@ -2534,10 +2726,15 @@ var
   Px, W: Integer;
 begin
   Th := GetTheme(FThemeIdx);
-  SetDrawRgb(FRenderer, Th.Bg);
-  SDL_RenderClear(FRenderer);
-  FPage.Draw(0);
-  DrawFooter;
+  if FInLibrary then
+    DrawLibrary
+  else
+  begin
+    SetDrawRgb(FRenderer, Th.Bg);
+    SDL_RenderClear(FRenderer);
+    FPage.Draw(0);
+    DrawFooter;
+  end;
   if FOverlay = ovContents then
     DrawContents
   else if FOverlay = ovHelp then
@@ -2551,7 +2748,10 @@ begin
     Px := Max(14, Round(FUiPx * 0.7));
     W := UiWidth(FToast, Px, 4) + 2 * Px;
     SetDrawRgb(FRenderer, Th.Fg);
-    R := SdlRect((FOutW - W) div 2, FOutH - FFooterH - 3 * Px, W, Round(Px * 1.9));
+    if FInLibrary then
+      R := SdlRect((FOutW - W) div 2, FOutH - 3 * Px, W, Round(Px * 1.9))
+    else
+      R := SdlRect((FOutW - W) div 2, FOutH - FFooterH - 3 * Px, W, Round(Px * 1.9));
     SDL_RenderFillRect(FRenderer, @R);
     DrawText(FToast, R.x + Px, R.y + Round(Px * 0.35), Px, 4, Th.Bg);
   end
@@ -2581,6 +2781,649 @@ begin
     F.Free;
   end;
   Log('screenshot: ' + AFile);
+end;
+
+{ ---- a book entered and left; the library (Epubunum's ui-design 1, 3) ---- }
+
+function TReader.EnterBook(const AFile: string; AStartWord: Integer; APlay: Boolean): Boolean;
+var
+  StartWord: Integer;
+begin
+  // opens AFile and shows it at its place (or AStartWord); False (said in
+  // the log and a toast) when it cannot be opened
+  Result := False;
+  if FBook <> nil then
+    CloseBook;
+  try
+    OpenBook(AFile);
+  except
+    on E: Exception do
+    begin
+      Log(AFile + ': ' + E.Message);
+      Toast(ExtractFileName(AFile) + ': ' + E.Message);
+      FreeAndNil(FBook);
+      Exit;
+    end;
+  end;
+  FInLibrary := False;
+  FreeLibTextures(True);
+  CloseMenus;
+  Resized;
+  // a book read: the library's Recent order, its double cover (3.3)
+  FSettings.WriteInteger('recent', FBookFile, DateTimeToUnix(Now));
+  FLibCurrent := FBookFile;
+  StartWord := AStartWord;
+  if StartWord < 0 then
+    StartWord := FSettings.ReadInteger('places', FBookKey, -1);
+  if (StartWord >= 0) and (StartWord < FBook.WordCount) then
+  begin
+    FPlaceWord := StartWord;
+    Log('place: word %d', [StartWord]);
+    ShowWord(StartWord);
+    ShowPlace;
+  end
+  else if Length(FBook.Documents) > 0 then
+    ShowDocument(0, -1);
+  // the keys, once: nothing on the screen says they are there
+  if not FSettings.ReadBool('view', 'keysshown', False) then
+  begin
+    FOverlay := ovHelp;
+    FSettings.WriteBool('view', 'keysshown', True);
+  end;
+  if FPlayer <> nil then
+    FPlayer.SetSpeed(FSpeed);
+  if APlay then
+  begin
+    if AStartWord >= 0 then
+      PlayFromWord(AStartWord)
+    else
+      TogglePlay;
+  end;
+  FDirty := True;
+  Result := True;
+end;
+
+procedure TReader.CloseBook;
+begin
+  // the place kept, the sound stopped, the book let go
+  if FBook = nil then
+    Exit;
+  SavePlace;
+  if FPlayer <> nil then
+    FPlayer.Stop;
+  CloseMenus;
+  FPage.SetHighlight(-1, -1, -1, -1);
+  FPage.SetDocument(nil);
+  FPage.CoverPath := '';
+  FreeAndNil(FLayout);
+  Log('closed %s', [ExtractFileName(FBookFile)]);
+  FreeAndNil(FBook);
+  FDoc := -1;
+  FReadingWord := -1;
+  FPlaceWord := -1;
+  FWordClip := nil;
+  FClipFirst := nil;
+  FClipLast := nil;
+  FTocWords := nil;
+  FLastClipOfAudio.Clear;
+  FSentDoc := -1;
+  FHasSound := False;
+  FFollowing := True;
+  FLastHighlightKey := -1;
+  SDL_SetWindowTitle(FWindow, PAnsiChar('fpcReader ' + VERSION));
+end;
+
+procedure TReader.ShowLibrary;
+begin
+  // back from a book: the book just read is the cover chosen (3.5)
+  if FBook <> nil then
+  begin
+    FLibWant := FBookFile;
+    CloseBook;
+  end
+  else if FLibWant = '' then
+    FLibWant := FLibCurrent;
+  FInLibrary := True;
+  CloseMenus;
+  Resized;
+  StartScan;
+  FDirty := True;
+end;
+
+procedure TReader.StartScan;
+var
+  Extra: TStringList;
+  I: Integer;
+begin
+  // the books read before, wherever they are, as well as the Books folders
+  if FLibScan <> nil then
+    Exit;
+  // the Books folder made when it is not there, as the Delphi reader does:
+  // somewhere to put books
+  for I := 0 to FLibFolders.Count - 1 do
+    if (FLibFolders[I] = DefaultBooksFolder) and not DirectoryExists(FLibFolders[I]) then
+      ForceDirectories(FLibFolders[I]);
+  Extra := TStringList.Create;
+  try
+    FSettings.ReadSection('recent', Extra);
+    for I := 0 to Extra.Count - 1 do
+      if (FLibCurrent = '') or (FSettings.ReadInteger('recent', Extra[I], 0)
+        > FSettings.ReadInteger('recent', FLibCurrent, 0)) then
+        FLibCurrent := Extra[I];
+    FLibScanTicks := GetTickCount64;
+    FLibScan := TLibraryScan.Create(FLibFolders, Extra, FCacheDir);
+  finally
+    Extra.Free;
+  end;
+end;
+
+procedure TReader.PollScan;
+var
+  I: Integer;
+  Want: string;
+begin
+  // the scan finished: its books, in their order, the right one chosen
+  if (FLibScan = nil) or (FLibScan.Finished = 0) then
+    Exit;
+  FLibScan.WaitFor;
+  if (FLibSel >= 0) and (FLibSel <= High(FLib)) and (FLibWant = '') then
+    Want := FLib[FLibSel].FileName   // the library drawn again: the cover stays on its book
+  else
+    Want := FLibWant;
+  FreeLibTextures(True);
+  FLib := FLibScan.Books;
+  Log('library: Downloaded - %d book%s (%d read now, the rest from the cache) in %d ms; folders %s',
+    [Length(FLib), BoolToStr(Length(FLib) = 1, '', 's'), FLibScan.Fresh, GetTickCount64 - FLibScanTicks,
+     FLibFolders.DelimitedText]);
+  FreeAndNil(FLibScan);
+  for I := 0 to High(FLib) do
+    FLib[I].LastOpen := FSettings.ReadInteger('recent', FLib[I].FileName, 0);
+  SortLibrary;
+  FLibSel := 0;
+  for I := 0 to High(FLib) do
+    if FLib[I].FileName = Want then
+      FLibSel := I;
+  FLibWant := '';
+  LayoutLibrary;
+  LibScrollToSel(False);
+  FDirty := True;
+end;
+
+function SortKey(const S: string): string;
+begin
+  // a title as it is sorted: without a leading The / A / An
+  Result := LowerCase(Trim(S));
+  if Copy(Result, 1, 4) = 'the ' then
+    Delete(Result, 1, 4)
+  else if Copy(Result, 1, 2) = 'a ' then
+    Delete(Result, 1, 2)
+  else if Copy(Result, 1, 3) = 'an ' then
+    Delete(Result, 1, 3);
+end;
+
+procedure TReader.SortLibrary;
+var
+  I, J: Integer;
+  T: TLibBook;
+
+  function Before(const A, B: TLibBook): Boolean;
+  var
+    KA, KB: string;
+  begin
+    case FLibOrder of
+      loRecent:
+        if A.LastOpen <> B.LastOpen then
+          Exit(A.LastOpen > B.LastOpen);
+      loAuthor:
+        begin
+          KA := LowerCase(A.AuthorSort);
+          if KA = '' then
+            KA := LowerCase(A.Author);
+          KB := LowerCase(B.AuthorSort);
+          if KB = '' then
+            KB := LowerCase(B.Author);
+          if KA <> KB then
+            Exit(KA < KB);
+        end;
+      loYear:
+        if Copy(A.Date, 1, 4) <> Copy(B.Date, 1, 4) then
+          Exit(Copy(A.Date, 1, 4) < Copy(B.Date, 1, 4));
+      loGenre:
+        if LowerCase(A.Subject) <> LowerCase(B.Subject) then
+          Exit(LowerCase(A.Subject) < LowerCase(B.Subject));
+    end;
+    Result := SortKey(A.Title) < SortKey(B.Title);
+  end;
+
+begin
+  // an insertion sort: a library is hundreds of books, not millions
+  for I := 1 to High(FLib) do
+  begin
+    T := FLib[I];
+    J := I - 1;
+    while (J >= 0) and Before(T, FLib[J]) do
+    begin
+      FLib[J + 1] := FLib[J];
+      Dec(J);
+    end;
+    FLib[J + 1] := T;
+  end;
+  // the book read last, larger, first (3.3) - in every order
+  if FLibBig then
+    for I := 1 to High(FLib) do
+      if FLib[I].FileName = FLibCurrent then
+      begin
+        T := FLib[I];
+        for J := I downto 1 do
+          FLib[J] := FLib[J - 1];
+        FLib[0] := T;
+        Break;
+      end;
+end;
+
+procedure TReader.LayoutLibrary;
+var
+  Cols, C1, C2, CellW, CellH, I, R, C, Y0: Integer;
+  Big: Boolean;
+  Used: array of Boolean;   // the first two rows' cells taken
+begin
+  // the grid (3.1 - 3.4): the columns by the screen's shape - round(8 x
+  // (W / H) / (16 / 9)), no more than leave each 230 wide, at least 3; a
+  // touch screen one per four of its words' sizes; a cover 1 wide by 1.5
+  // high, the gaps about 16; the book read last 2 x 2 at the top left
+  FLibBarH := Round(FUiPx * 2.2);
+  if FTouch and (FLibBarH < FTouchPx) then
+    FLibBarH := FTouchPx;
+  FLibGap := Round(FUiPx * 0.8);
+  if FLibColumns > 0 then
+    Cols := FLibColumns
+  else if FTouch then
+    Cols := FOutW div (FUiPx * 4)
+  else
+  begin
+    C1 := Round(8 * (FOutW / Max(1, FOutH - FLibBarH)) / (16 / 9));
+    C2 := FOutW div 230;
+    Cols := C1;
+    if C2 < Cols then
+      Cols := C2;
+  end;
+  if Cols < 3 then
+    Cols := 3;
+  CellW := (FOutW - FLibGap * (Cols + 1)) div Cols;
+  if CellW < 8 then
+    CellW := 8;
+  CellH := CellW * 3 div 2;
+  Big := FLibBig and (Length(FLib) > 1) and (FLib[0].FileName = FLibCurrent);
+  SetLength(FLibRects, Length(FLib));
+  Used := nil;
+  SetLength(Used, 2 * Cols);
+  for I := 0 to High(Used) do
+    Used[I] := False;
+  I := 0;
+  if Big then
+  begin
+    FLibRects[0] := SdlRect(FLibGap, FLibGap, 2 * CellW + FLibGap, 2 * CellH + FLibGap);
+    Used[0] := True;
+    Used[1] := True;
+    Used[Cols] := True;
+    Used[Cols + 1] := True;
+    I := 1;
+  end;
+  R := 0;
+  C := 0;
+  while I <= High(FLib) do
+  begin
+    if (R < 2) and Used[R * Cols + C] then
+    begin
+      Inc(C);
+      if C >= Cols then
+      begin
+        C := 0;
+        Inc(R);
+      end;
+      Continue;
+    end;
+    Y0 := FLibGap + R * (CellH + FLibGap);
+    FLibRects[I] := SdlRect(FLibGap + C * (CellW + FLibGap), Y0, CellW, CellH);
+    Inc(I);
+    Inc(C);
+    if C >= Cols then
+    begin
+      C := 0;
+      Inc(R);
+    end;
+  end;
+  FLibContentH := FLibGap;
+  for I := 0 to High(FLibRects) do
+    if FLibRects[I].y + FLibRects[I].h + FLibGap > FLibContentH then
+      FLibContentH := FLibRects[I].y + FLibRects[I].h + FLibGap;
+end;
+
+function TReader.LibAnimate: Boolean;
+var
+  D: Double;
+begin
+  D := FLibTarget - FLibScroll;
+  if Abs(D) < 0.5 then
+  begin
+    FLibScroll := FLibTarget;
+    Exit(False);
+  end;
+  FLibScroll := FLibScroll + D * 0.25;
+  Result := True;
+end;
+
+procedure TReader.LibScrollToSel(ASmooth: Boolean);
+var
+  ViewH: Integer;
+  R: TSDL_Rect;
+  T: Double;
+begin
+  // just enough to keep the whole chosen cover and its frame in view (3.5)
+  ViewH := FOutH - FLibBarH;
+  T := FLibTarget;
+  if (FLibSel >= 0) and (FLibSel <= High(FLibRects)) then
+  begin
+    R := FLibRects[FLibSel];
+    if (R.y - FLibGap < T) or (R.h + 2 * FLibGap > ViewH) then
+      T := R.y - FLibGap   // above, or taller than the view: its top
+    else if R.y + R.h + FLibGap > T + ViewH then
+      T := R.y + R.h + FLibGap - ViewH;
+  end;
+  T := EnsureRange(T, 0, Max(0, FLibContentH - ViewH));
+  FLibTarget := T;
+  if not ASmooth then
+    FLibScroll := T;
+end;
+
+procedure TReader.LibCoverTex(I: Integer);
+var
+  S: PSDL_Surface;
+begin
+  // a cover's thumbnail onto the screen when it is first seen
+  if FLib[I].TexTried then
+    Exit;
+  FLib[I].TexTried := True;
+  if FLib[I].Thumb = '' then
+    Exit;
+  if SameText(ExtractFileExt(FLib[I].Thumb), '.bmp') then
+    S := SDL_LoadBMP_RW(SDL_RWFromFile(PAnsiChar(FLib[I].Thumb), 'rb'), 1)
+  else if Assigned(IMG_Load_RW) then
+    S := IMG_Load_RW(SDL_RWFromFile(PAnsiChar(FLib[I].Thumb), 'rb'), 1)
+  else
+    S := nil;
+  if S = nil then
+    Exit;
+  FLib[I].Tex := SDL_CreateTextureFromSurface(FRenderer, S);
+  SDL_FreeSurface(S);
+  if FLib[I].Tex <> nil then
+    SDL_QueryTexture(FLib[I].Tex, nil, nil, @FLib[I].TexW, @FLib[I].TexH);
+end;
+
+procedure TReader.FreeLibTextures(AAll: Boolean);
+var
+  I, ViewH: Integer;
+begin
+  // all; or those more than a screen away (the Zero's memory is small)
+  ViewH := FOutH - FLibBarH;
+  for I := 0 to High(FLib) do
+    if (FLib[I].Tex <> nil) and (AAll or (I > High(FLibRects))
+      or (FLibRects[I].y + FLibRects[I].h < FLibScroll - ViewH)
+      or (FLibRects[I].y > FLibScroll + 2 * ViewH)) then
+    begin
+      SDL_DestroyTexture(FLib[I].Tex);
+      FLib[I].Tex := nil;
+      FLib[I].TexTried := False;
+    end;
+end;
+
+procedure TReader.DrawLibrary;
+var
+  Th: TTheme;
+  R, D: TSDL_Rect;
+  I, Top, Px, Made, Ico, Fr, Lines, L, P: Integer;
+  Title, Rest, Line1: string;
+  K: Double;
+begin
+  Th := GetTheme(FThemeIdx);
+  SetDrawRgb(FRenderer, Th.Bg);
+  SDL_RenderClear(FRenderer);
+  Px := Round(FUiPx * 0.7);
+  if Px < 12 then
+    Px := 12;
+  Made := 0;
+  Top := FLibBarH - Round(FLibScroll);
+  for I := 0 to High(FLib) do
+  begin
+    if I > High(FLibRects) then
+      Break;
+    R := FLibRects[I];
+    R.y := R.y + Top;
+    if (R.y + R.h < FLibBarH) or (R.y > FOutH) then
+      Continue;
+    // two thumbnails a frame at most: the window never waits for covers
+    if not FLib[I].TexTried and (Made < 2) then
+    begin
+      LibCoverTex(I);
+      Inc(Made);
+    end;
+    if not FLib[I].TexTried then
+      FDirty := True;
+    if FLib[I].Tex <> nil then
+    begin
+      // fitted inside its space, at the bottom of it
+      K := Min(R.w / Max(1, FLib[I].TexW), R.h / Max(1, FLib[I].TexH));
+      D.w := Round(FLib[I].TexW * K);
+      D.h := Round(FLib[I].TexH * K);
+      D.x := R.x + (R.w - D.w) div 2;
+      D.y := R.y + R.h - D.h;
+      SDL_RenderCopy(FRenderer, FLib[I].Tex, nil, @D);
+    end
+    else
+    begin
+      // no picture: the title and the author on a plain cover, in words
+      // sized by the cover (an eighth of its width)
+      SetDrawRgb(FRenderer, Th.Menu);
+      SDL_RenderFillRect(FRenderer, @R);
+      Px := EnsureRange(R.w div 8, 12, Round(FUiPx * 0.9));
+      Rest := FLib[I].Title;
+      Lines := Max(1, (R.h div 2) div Round(Px * 1.3));
+      for L := 0 to Lines - 1 do
+      begin
+        if Rest = '' then
+          Break;
+        // as many words as fit the line
+        Line1 := Rest;
+        while (UiWidth(Line1, Px, 5) > R.w - Px) and (Pos(' ', Line1) > 0) do
+        begin
+          P := Length(Line1);
+          while (P > 1) and (Line1[P] <> ' ') do
+            Dec(P);
+          Line1 := Copy(Line1, 1, P - 1);
+        end;
+        Rest := Trim(Copy(Rest, Length(Line1) + 1, MaxInt));
+        if (L = Lines - 1) and (Rest <> '') then
+          Line1 := Line1 + ' ' + Rest;
+        DrawText(Line1, R.x + Px div 2, R.y + Px div 2 + L * Round(Px * 1.3), Px, 5, Th.Fg, R.w - Px);
+      end;
+      DrawText(FLib[I].Author, R.x + Px div 2, R.y + R.h - Round(Px * 1.6), Round(Px * 0.85), 4, Th.Dim, R.w - Px);
+    end;
+    if FLib[I].Failed <> '' then
+      DrawText('Cannot be read', R.x + 6, R.y + R.h div 2, 12, 4, Th.Dim, R.w - 12);
+    if I = FLibSel then
+    begin
+      // the chosen cover's frame (the theme's coverFrame)
+      Fr := Max(3, FUiPx div 6);
+      SetDrawRgb(FRenderer, THEMES[FThemeIdx].CoverFrame);
+      D := SdlRect(R.x - Fr - 2, R.y - Fr - 2, R.w + 2 * Fr + 4, Fr);
+      SDL_RenderFillRect(FRenderer, @D);
+      D := SdlRect(R.x - Fr - 2, R.y + R.h + 2, R.w + 2 * Fr + 4, Fr);
+      SDL_RenderFillRect(FRenderer, @D);
+      D := SdlRect(R.x - Fr - 2, R.y - 2, Fr, R.h + 4);
+      SDL_RenderFillRect(FRenderer, @D);
+      D := SdlRect(R.x + R.w + 2, R.y - 2, Fr, R.h + 4);
+      SDL_RenderFillRect(FRenderer, @D);
+    end;
+  end;
+  FreeLibTextures(False);
+  // the library's title (1, THE TITLE): "Library : Downloaded - N Books"
+  SetDrawRgb(FRenderer, Th.Bar);
+  R := SdlRect(0, 0, FOutW, FLibBarH);
+  SDL_RenderFillRect(FRenderer, @R);
+  Px := Round(FUiPx * 0.8);
+  L := Px;
+  if FTouch then
+  begin
+    Ico := FLibBarH * 2 div 5;
+    DrawIcon(0, (FLibBarH - Ico) div 2, (FLibBarH - Ico) div 2, Ico, Th.Fg);
+    L := FLibBarH;
+  end;
+  Title := Format('Library : Downloaded - %d Book%s', [Length(FLib), BoolToStr(Length(FLib) = 1, '', 's')]);
+  if FLibScan <> nil then
+    Title := 'Library : Downloaded';
+  if FTouch then
+    DrawText(Title, L, (FLibBarH - TTF_FontHeight(FFonts.Get(Px, 5))) div 2, Px, 5, Th.Fg, FOutW - L - Px)
+  else
+    DrawText(Title, L, (FLibBarH - TTF_FontHeight(FFonts.Get(Px, 5))) div 2, Px, 5, Th.Fg, FOutW - L - 12 * Px);
+  if not FTouch then
+    DrawText('M: menu   Enter: open', FOutW - Px, (FLibBarH - TTF_FontHeight(FFonts.Get(Round(Px * 0.8), 4))) div 2,
+      Round(Px * 0.8), 4, Th.Dim, 0, True);
+  // an empty library says why (4)
+  if (Length(FLib) = 0) and (FLibScan = nil) then
+  begin
+    Px := Round(FUiPx * 0.8);
+    DrawText('No books here yet.', FOutW div 10, FLibBarH + Px * 2, Round(Px * 1.2), 5, Th.Fg, FOutW * 8 div 10);
+    DrawText('Downloaded is the .epub files in ' + FLibFolders.DelimitedText, FOutW div 10, FLibBarH + Px * 4,
+      Px, 4, Th.Fg, FOutW * 8 div 10);
+    DrawText('(and the books opened before). Put books there, or name a folder', FOutW div 10,
+      FLibBarH + Round(Px * 5.5), Px, 4, Th.Fg, FOutW * 8 div 10);
+    DrawText('in fpcreader.ini: [library] folders=', FOutW div 10, FLibBarH + Px * 7, Px, 4, Th.Fg, FOutW * 8 div 10);
+  end;
+  // the books being read: how far (6d), after a moment
+  if (FLibScan <> nil) and (GetTickCount64 - FLibScanTicks > 300) then
+  begin
+    Px := Round(FUiPx * 0.75);
+    R.w := BoxWidth(Px * 20);
+    R.h := Px * 7;
+    R.x := (FOutW - R.w) div 2;
+    R.y := (FOutH - R.h) div 2;
+    SetDrawRgb(FRenderer, Th.Menu);
+    SDL_RenderFillRect(FRenderer, @R);
+    DrawText('Getting books from Downloaded', R.x + Px, R.y + Px, Round(Px * 1.1), 5, Th.Fg, R.w - 2 * Px);
+    I := FLibScan.Found;
+    DrawText(Format('Book %d of %d - %s', [Min(I, FLibScan.Done + 1), I, FLibScan.GetCurrent]),
+      R.x + Px, R.y + Round(Px * 3), Px, 4, Th.Dim, R.w - 2 * Px);
+    SetDrawRgb(FRenderer, Th.MenuChosen);
+    D := SdlRect(R.x + Px, R.y + Round(Px * 5), R.w - 2 * Px, Px div 2 + 2);
+    SDL_RenderFillRect(FRenderer, @D);
+    SetDrawRgb(FRenderer, Th.Accent);
+    if I > 0 then
+      D.w := Round(D.w * FLibScan.Done / I)
+    else
+      D.w := 0;
+    SDL_RenderFillRect(FRenderer, @D);
+    FDirty := True;
+  end;
+end;
+
+procedure TReader.OpenFromLibrary;
+begin
+  if (FLibSel < 0) or (FLibSel > High(FLib)) then
+    Exit;
+  if FLib[FLibSel].Failed <> '' then
+  begin
+    Toast(FLib[FLibSel].Title + ': ' + FLib[FLibSel].Failed);
+    Exit;
+  end;
+  Log('library: open %s', [FLib[FLibSel].FileName]);
+  if not EnterBook(FLib[FLibSel].FileName, -1, False) then
+    ShowLibrary;   // it could not be opened: the library as it was
+end;
+
+procedure TReader.LibraryKey(ASym: Integer);
+var
+  I, Best, BestDy, BestDx, Dy, Dx, N: Integer;
+  Cur: TSDL_Rect;
+
+  procedure Vertical(ADown: Boolean);
+  var
+    J: Integer;
+  begin
+    // the cover in the next row up or down, nearest across
+    Cur := FLibRects[FLibSel];
+    Best := -1;
+    BestDy := MaxInt;
+    BestDx := MaxInt;
+    for J := 0 to High(FLibRects) do
+    begin
+      if ADown then
+        Dy := FLibRects[J].y - Cur.y
+      else
+        Dy := Cur.y - FLibRects[J].y;
+      if Dy <= 0 then
+        Continue;
+      Dx := Abs((FLibRects[J].x + FLibRects[J].w div 2) - (Cur.x + Cur.w div 2));
+      if (Dy < BestDy) or ((Dy = BestDy) and (Dx < BestDx)) then
+      begin
+        Best := J;
+        BestDy := Dy;
+        BestDx := Dx;
+      end;
+    end;
+    if Best >= 0 then
+      FLibSel := Best;
+  end;
+
+begin
+  N := Length(FLib);
+  if N = 0 then
+    Exit;
+  FLibSel := EnsureRange(FLibSel, 0, N - 1);
+  case ASym of
+    SDLK_LEFT: FLibSel := Max(0, FLibSel - 1);
+    SDLK_RIGHT: FLibSel := Min(N - 1, FLibSel + 1);
+    SDLK_UP: Vertical(False);
+    SDLK_DOWN: Vertical(True);
+    SDLK_PAGEDOWN:
+      for I := 1 to Max(1, (FOutH - FLibBarH) div Max(1, FLibRects[Min(N - 1, 1 + Ord(N > 1))].h)) do
+        Vertical(True);
+    SDLK_PAGEUP:
+      for I := 1 to Max(1, (FOutH - FLibBarH) div Max(1, FLibRects[Min(N - 1, 1 + Ord(N > 1))].h)) do
+        Vertical(False);
+    SDLK_HOME: FLibSel := 0;
+    SDLK_END: FLibSel := N - 1;
+    SDLK_RETURN, SDLK_KP_ENTER, SDLK_SPACE:
+      begin
+        OpenFromLibrary;
+        Exit;
+      end;
+  end;
+  LibScrollToSel(True);
+  FDirty := True;
+end;
+
+procedure TReader.LibraryTap(X, Y: Integer);
+var
+  I: Integer;
+  R: TSDL_Rect;
+begin
+  // the bar: the menu; a cover: that book opened (the mouse's rule, 3c)
+  if Y < FLibBarH then
+  begin
+    OpenMenu;
+    Exit;
+  end;
+  for I := 0 to High(FLibRects) do
+  begin
+    R := FLibRects[I];
+    R.y := R.y + FLibBarH - Round(FLibScroll);
+    if InRect(R, X, Y) then
+    begin
+      FLibSel := I;
+      OpenFromLibrary;
+      Exit;
+    end;
+  end;
 end;
 
 procedure TReader.SavePlace;
@@ -2716,15 +3559,9 @@ begin
      LowerCase(Copy('WordPhraseSentence', 1 + 4 * Ord(FHighlight > hlWord) + 6 * Ord(FHighlight > hlPhrase),
        4 + 2 * Ord(FHighlight > hlWord) + 2 * Ord(FHighlight > hlPhrase))),
      BoolToStr(FHighTrailing, ', trailing', ''), BoolToStr(FHighWord, '', ', the word not lit')]);
-  if BookArg = '' then
-    BookArg := FSettings.ReadString('book', 'last', '');
-  if BookArg = '' then
-  begin
-    Log('Which book? fpcReader book.epub');
-    ExitCode := 2;
-    Exit;
-  end;
-  if not FileExists(BookArg) then
+  // no book named: the library (Epubunum 3e - the book open when the
+  // reader closed is not reopened; the book read last is the large cover)
+  if (BookArg <> '') and not FileExists(BookArg) then
   begin
     Log('No such book: ' + BookArg);
     ExitCode := 2;
@@ -2840,43 +3677,16 @@ begin
   SetDrawRgb(FRenderer, GetTheme(FThemeIdx).Bg);   // not a black window until then
   SDL_RenderClear(FRenderer);
   EndFrame(False);
-  try
-    OpenBook(BookArg);
-  except
-    on E: Exception do
+  if BookArg <> '' then
+  begin
+    if not EnterBook(BookArg, StartWord, PlayAtStart) then
     begin
-      Log(BookArg + ': ' + E.Message);
       ExitCode := 1;
       Exit;
     end;
-  end;
-  Resized;
-  if StartWord < 0 then
-    StartWord := FSettings.ReadInteger('places', FBookKey, -1);
-  if (StartWord >= 0) and (StartWord < FBook.WordCount) then
-  begin
-    FPlaceWord := StartWord;
-    Log('place: word %d', [StartWord]);
-    ShowWord(StartWord);
-    ShowPlace;
   end
-  else if Length(FBook.Documents) > 0 then
-    ShowDocument(0, -1);
-  // the keys, once: nothing on the screen says they are there
-  if not FSettings.ReadBool('view', 'keysshown', False) then
-  begin
-    FOverlay := ovHelp;
-    FSettings.WriteBool('view', 'keysshown', True);
-  end;
-  if FPlayer <> nil then
-    FPlayer.SetSpeed(FSpeed);
-  if PlayAtStart then
-  begin
-    if StartWord >= 0 then
-      PlayFromWord(StartWord)
-    else
-      TogglePlay;
-  end;
+  else
+    ShowLibrary;
 
   FStartTicks := SDL_GetTicks();
   FLastInput := FStartTicks;
@@ -2884,7 +3694,15 @@ begin
   Ev := Default(TSDL_Event);
   while not FQuit do
   begin
-    Animating := FPage.Animate and not FDark;
+    if FInLibrary then
+    begin
+      PollScan;
+      Animating := LibAnimate and not FDark;
+      if FLibScan <> nil then
+        FDirty := True;   // how far the books are
+    end
+    else
+      Animating := FPage.Animate and not FDark;
     UpdateReading;
     CheckIdle;
     if Animating then
@@ -2971,6 +3789,12 @@ begin
               else if Ev.wheel.y < 0 then
                 MenuKey(SDLK_DOWN);
             end
+            else if (FOverlay = ovNone) and FInLibrary then
+            begin
+              FLibTarget := EnsureRange(FLibTarget - Ev.wheel.y * FUiPx * 4.0, 0,
+                Max(0, FLibContentH - (FOutH - FLibBarH)));
+              FDirty := True;
+            end
             else if FOverlay = ovNone then
             begin
               FPage.ScrollBy(-Ev.wheel.y * FFontPx * 1.25 * 3, True);
@@ -3009,6 +3833,13 @@ begin
                   FTocTop := EnsureRange(FTocTop, 0, Max(0, Length(FBook.Toc) - FTocRows));
                   FTocSel := EnsureRange(FTocSel, FTocTop, Min(High(FBook.Toc), FTocTop + FTocRows - 1));
                 end
+                else if FInLibrary then
+                begin
+                  FLibTarget := EnsureRange(FLibTarget + FLastY - Y, 0, Max(0, FLibContentH - (FOutH - FLibBarH)));
+                  FLibScroll := FLibTarget;
+                  if Now > FLastMoveTicks then
+                    FVel := 0.5 * FVel + 0.5 * (FLastY - Y) / (Now - FLastMoveTicks);
+                end
                 else
                 begin
                   FPage.ScrollBy(FLastY - Y, False);
@@ -3040,6 +3871,12 @@ begin
                 FMouseDown := False;
                 if not FDragging then
                   Tap(FDownX, FDownY)
+                else if (FOverlay = ovNone) and FInLibrary and (SDL_GetTicks() - FLastMoveTicks < 80)
+                  and (Abs(FVel) > 0.3) then
+                begin
+                  FLibTarget := EnsureRange(FLibTarget + FVel * 350, 0, Max(0, FLibContentH - (FOutH - FLibBarH)));
+                  FDirty := True;
+                end
                 else if (FOverlay = ovNone) and (SDL_GetTicks() - FLastMoveTicks < 80) and (Abs(FVel) > 0.3) then
                 begin
                   // a flick: on as far as its speed takes it (at most two screens)

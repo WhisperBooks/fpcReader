@@ -127,6 +127,15 @@ type
   end;
   PSDL_Point = ^TSDL_Point;
 
+  { The start of SDL_Surface (SDL_surface.h): its size is all that is read. }
+  TSDL_SurfaceHead = record
+    flags: UInt32;
+    format: Pointer;
+    w, h, pitch: Integer;
+    pixels: Pointer;
+  end;
+  PSDL_SurfaceHead = ^TSDL_SurfaceHead;
+
   TSDL_Keysym = record
     scancode: Integer;
     sym: Integer;
@@ -220,6 +229,21 @@ var
   SDL_QueryTexture: function(texture: PSDL_Texture; format: PUInt32; access, w, h: PInteger): Integer; cdecl;
   SDL_SetTextureBlendMode: function(texture: PSDL_Texture; mode: Integer): Integer; cdecl;
   SDL_FreeSurface: procedure(surface: PSDL_Surface); cdecl;
+  SDL_ConvertSurfaceFormat: function(src: PSDL_Surface; pixel_format, flags: UInt32): PSDL_Surface; cdecl;
+  SDL_CreateRGBSurfaceWithFormat: function(flags: UInt32; width, height, depth: Integer;
+    format: UInt32): PSDL_Surface; cdecl;
+  SDL_UpperBlitScaled: function(src: PSDL_Surface; srcrect: PSDL_Rect; dst: PSDL_Surface;
+    dstrect: PSDL_Rect): Integer; cdecl;
+  SDL_UpperBlit: function(src: PSDL_Surface; srcrect: PSDL_Rect; dst: PSDL_Surface;
+    dstrect: PSDL_Rect): Integer; cdecl;
+  SDL_FillRect: function(dst: PSDL_Surface; rect: PSDL_Rect; color: UInt32): Integer; cdecl;
+  SDL_RWFromFile: function(file_, mode: PAnsiChar): PSDL_RWops; cdecl;
+  SDL_SaveBMP_RW: function(surface: PSDL_Surface; dst: PSDL_RWops; freedst: Integer): Integer; cdecl;
+  SDL_LoadBMP_RW: function(src: PSDL_RWops; freesrc: Integer): PSDL_Surface; cdecl;
+  { SDL 2.0.16 on (nil before): a bilinear scale between two 32-bit
+    surfaces of one format. }
+  SDL_SoftStretchLinear: function(src: PSDL_Surface; srcrect: PSDL_Rect; dst: PSDL_Surface;
+    dstrect: PSDL_Rect): Integer; cdecl;
   SDL_PollEvent: function(var event: TSDL_Event): Integer; cdecl;
   SDL_WaitEventTimeout: function(var event: TSDL_Event; timeout: Integer): Integer; cdecl;
   SDL_RWFromConstMem: function(mem: Pointer; size: Integer): PSDL_RWops; cdecl;
@@ -239,6 +263,9 @@ var
     alt text. }
   IMG_Init: function(flags: Integer): Integer; cdecl;
   IMG_Load_RW: function(src: PSDL_RWops; freesrc: Integer): PSDL_Surface; cdecl;
+  { SDL2_image 2.0.6 on (nil before, or without SDL2_image): a JPEG
+    written - a cover's thumbnail in the cache; else a BMP. }
+  IMG_SaveJPG_RW: function(surface: PSDL_Surface; dst: PSDL_RWops; freedst, quality: Integer): Integer; cdecl;
 
 { Loads SDL2 and SDL2_ttf (needed) and SDL2_image (if there). False with
   AError naming what is missing. }
@@ -333,6 +360,15 @@ begin
   Get(LibSdl, 'SDL_QueryTexture', SDL_QueryTexture);
   Get(LibSdl, 'SDL_SetTextureBlendMode', SDL_SetTextureBlendMode);
   Get(LibSdl, 'SDL_FreeSurface', SDL_FreeSurface);
+  Get(LibSdl, 'SDL_ConvertSurfaceFormat', SDL_ConvertSurfaceFormat);
+  Get(LibSdl, 'SDL_CreateRGBSurfaceWithFormat', SDL_CreateRGBSurfaceWithFormat);
+  Get(LibSdl, 'SDL_UpperBlitScaled', SDL_UpperBlitScaled);
+  Get(LibSdl, 'SDL_UpperBlit', SDL_UpperBlit);
+  Get(LibSdl, 'SDL_FillRect', SDL_FillRect);
+  Get(LibSdl, 'SDL_RWFromFile', SDL_RWFromFile);
+  Get(LibSdl, 'SDL_SaveBMP_RW', SDL_SaveBMP_RW);
+  Get(LibSdl, 'SDL_LoadBMP_RW', SDL_LoadBMP_RW);
+  SetProc(SDL_SoftStretchLinear, GetProcedureAddress(LibSdl, 'SDL_SoftStretchLinear'));   // may be nil
   Get(LibSdl, 'SDL_PollEvent', SDL_PollEvent);
   Get(LibSdl, 'SDL_WaitEventTimeout', SDL_WaitEventTimeout);
   Get(LibSdl, 'SDL_RWFromConstMem', SDL_RWFromConstMem);
@@ -360,6 +396,7 @@ begin
     begin
       SetProc(IMG_Init, PImgInit);
       SetProc(IMG_Load_RW, PImgLoad);
+      SetProc(IMG_SaveJPG_RW, GetProcedureAddress(LibImg, 'IMG_SaveJPG_RW'));   // may be nil
     end;
   end;
   AError := '';

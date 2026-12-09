@@ -79,6 +79,8 @@ const
     'A submenu of a book''s menu: Speed, Text size, Reading mode (zip 734).');
   { A book's menu (state 3), in order. }
   MENU_PAGE: array[0..9] of TMenuItem = ((Row: mrPlay; When: [mcTv]), (Row: mrResume; When: [mcFinger]), (Row: mrContents; When: []), (Row: mrReading; When: []), (Row: mrHighlighting; When: []), (Row: mrLibrary; When: [mcFinger]), (Row: mrDownload; When: [mcFinger]), (Row: mrSettings; When: []), (Row: mrAbout; When: []), (Row: mrExit; When: [mcNotIos]));
+  { The library's menu (states 1 and 2), in order. }
+  MENU_LIBRARY: array[0..5] of TMenuItem = ((Row: mrOpenBook; When: [mcBook, mcOmitOff]), (Row: mrThisBook; When: [mcBook]), (Row: mrLink; When: []), (Row: mrSettings; When: []), (Row: mrAbout; When: []), (Row: mrExit; When: [mcNotIos]));
   MENU_SUBS: array[0..4] of TMenuSub = ((Row: mrThisBook; First: 0; Count: 4), (Row: mrHighlighting; First: 4; Count: 3), (Row: mrSettings; First: 7; Count: 7), (Row: mrReading; First: 14; Count: 3), (Row: mrLook; First: 17; Count: 7));
   MENU_SUB_ITEMS: array[0..23] of TMenuItem = (
     (Row: mrDownload; When: [mcOmitOff]),

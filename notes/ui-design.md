@@ -41,20 +41,64 @@ fpcReader. When Epubunum's tables change (a new revision):
 
 then this note's "Synced with" and the sections the change touches.
 
-## 1. The libraries - NOT YET
+## 1. The libraries - DOWNLOADED BUILT (0.0.18); Private, Public NEXT
 
-fpcReader opens one book file (the command line, else the last one
-read). The library (Downloaded, Cached, BookManager, a web library) is
-its step 3 (CLAUDE.md NEXT).
+The owner 2026-12-09 01:48: "Libraries?" - all three, in Epubunum's
+order: Downloaded (0.0.18), Private (fpcBookManager - which may run on
+the same Pi: the owner 01:55), Public. Cached with Private.
+
+- **Downloaded** - SAME: the books that are files here - the .epub
+  files in `~/Documents/EpubUnum/Books` (the Delphi desktop reader's
+  Books folder, made when missing; its folders four deep) and `[library]
+  folders`; DIFFERS: also every book opened before (`[recent]`), wherever
+  its file is (the command line's books - a reader without a library
+  until 0.0.18).
+- **The title** - SAME: "Library : Downloaded - N Books".
+- **THE FIRST START** - DIFFERS until Public is built: Downloaded, saying
+  why when empty (4).
+- **Rule 3, one entry for one book** - NOT YET: a book is its FILE here
+  (two copies of one book are two covers); its place is kept by the
+  file's name, size and time.
+- Rules 5 - 7 (several libraries, Cached, unavailable books, editions) -
+  NOT YET, with Private.
 
 ## 2. What a reader checks before it shows a book - NOT YET
 
 lib/ reads the book (an index kept for the next opening); none of the
 section's checks (a book's rights, its parts present) are made here yet.
 
-## 3. The library screen - NOT YET
+## 3. The library screen - SAME (0.0.18), but for what is noted
 
-With 1. Until then the menus are in state 3 only (a book open).
+- **3.1 a grid that scrolls up and down** - SAME (the arrows, the wheel,
+  a drag; a flick goes on).
+- **3.2 the columns** - SAME on a desktop: round(8 x (W / H) / (16 / 9)),
+  no more than W / 230, at least 3 (5 in a 1280x800 window); the touch
+  layout one per four of its words' sizes (5 on the HyperPixel); Columns
+  (Auto, 3 - 12) in Settings > Look and Feel.
+- **3.3 the current book double** - SAME, the book read last, top left
+  (in every order); Current book larger (On / Off).
+- **3.4 a cover 1 x 1.5**, the gaps about 16 (FUiPx x 0.8) - SAME; the
+  picture fitted at the bottom of its space; a book with no cover: its
+  title and author on a plain one (OWN look).
+- **3.5 always one cover chosen** - SAME: back from a book, that book;
+  the start, the book read last; the library drawn again (a new order,
+  columns), the cover stays on its book. The frame: the theme's
+  coverFrame. The grid scrolls just enough to keep it whole in view (a
+  cover taller than the view: its top).
+- **3.6 labels on a cover** - NOT YET (no other library to label from).
+- **A cover's click opens it** - SAME (3c's mouse rule; a finger: a tap).
+- **Getting books** (6d's box) - SAME look: "Getting books from
+  Downloaded - Book n of N - <file>" with a bar, after 300 ms; headers
+  (lib/'s CreateHeader - not the timings) and thumbnails are kept in the
+  cache, so a second showing is milliseconds.
+- **The library's menu** (6, states 1 and 2) - SAME: Open book (a cover
+  chosen), Settings (Look and Feel: Library order, Columns, Current book
+  larger, Theme; Controls), About, Exit; titled with the chosen book.
+  LEFT OUT (NOT YET): This book (none of its rows can be done for a
+  Downloaded file), Select library (one library), Show unavailable
+  books, Storage.
+- **Back to the library** - SAME: B / Backspace on a page; a finger: the
+  page menu's Library row (Epubunum's finger row).
 
 ## 3b / 3b2. The look; themes
 
@@ -140,10 +184,15 @@ Kept in `~/.config/fpcreader/fpcreader.ini`:
 | `speed` | `[play] speed` | 1.0 |
 | `highlight`, `highlightTrailing`, `highlightWord` | `[view] highlight`, `highlightTrailing`, `highlightWord` (SAME names) | sentence; whole; the word on - SAME |
 | each book's place (`recent`) | `[places]` the word, per book file | the top of its first page |
-| NOT remembered: the book open | DIFFERS: `[book] last` is opened when none is named (no library yet) | - |
+| NOT remembered: the book open | SAME (0.0.18): the start is the library, the book read last its double cover | - |
+| `recent` | `[recent]` the file = when it was last opened | none |
+| `librarySort`, `libraryColumns`, `libraryPlain` | `[library] order`, `columns`, `currentlarger` | Recent; Auto; On |
 | - | OWN: `[play] keepalive`, `keepaliveseconds`; `[screen]` rotate, touchrotate, touch, blankseconds, blankplayingseconds, backlight | README |
 
-## 4. An empty library says why - NOT YET
+## 4. An empty library says why - SAME in spirit (0.0.18)
+
+"No books here yet." and where Downloaded looks, and how to add a folder.
+NOT YET: Epubunum's own words and Public's offer (with Public).
 
 ## 5. Pairing with BookManager - NOT YET
 
@@ -153,7 +202,9 @@ Link-protocol.md; fpcBookManager is the server (CLAUDE.md NEXT).
 
 - **One definition** - SAME: `reader-menu.json` (revision 30) through
   `src/uReaderTables.pas`; nothing typed in.
-- **State 3 only** (a book open) - there is no library yet.
+- **States 1 - 3** - SAME (0.0.18): the library's menu (MENU_LIBRARY,
+  generated) with a cover chosen (state 2) or none (state 1, an empty
+  library); a book's (state 3).
 - **Conditions, as fpcReader meets them**: finger - the touch layout
   (the HyperPixel); touch (a phone / TV build), tv, book, folders,
   library, debug - never; not_ios - always; page - always.

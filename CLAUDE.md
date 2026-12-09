@@ -231,8 +231,39 @@ This file keeps what a session needs that the README does not.
   DrawText's cut always ends in "..." (it could stop with the dots taken
   off - "Sub-Sub-Librari" in Contents). Seen at the HyperPixel's 800x480
   turned, in the workspace.
+- 0.0.18 (01:48 - 02:0x, the owner: "Libraries?"; asked which first -
+  "All three, in that order": Downloaded, Private, Public; the folder not
+  answered - ~/Documents/EpubUnum/Books taken, the Delphi desktop
+  reader's): THE LIBRARY + DOWNLOADED. The start without a book is the
+  library (the book open is not reopened - Epubunum 3e); Backspace (a
+  finger: the page menu's Library row) goes back. uLibrary's
+  TLibraryScan (a thread): the Books folders (four deep) and [recent]'s
+  files, each header by lib/'s CreateHeader (package only) and its cover
+  as a thumbnail (450 high, laid on white, JPEG - IMG_SaveJPG_RW - else
+  BMP) kept in ~/.cache/fpcreader/library.ini (CACHE_VERSION 2) and
+  thumbs/ by BookKeyOf (name-size-age, as the places). The grid (3.1 -
+  3.5): Epubunum's columns rule (touch: W / (FUiPx * 4)), the book read
+  last 2 x 2 first, covers 1 x 1.5, the coverFrame round the chosen,
+  thumbnails made textures two a frame and freed a screen away, "Getting
+  books from Downloaded" after 300 ms. The library menu (MENU_LIBRARY now
+  generated too; CondOk: mcLibrary / mcPage / mcBook by FInLibrary): Open
+  book, Settings > Look and Feel (Library order, Columns, Current book
+  larger, Theme), Controls, About, Exit. EnterBook / CloseBook (the place
+  kept, the player stopped; SetBook reopens the file). A touch menu's
+  rows Px * 1.75 so the page menu's 8 (Library added) fit 480. Seen in
+  the workspace: 10 IDPF samples, 1280x800 and the HyperPixel's shape,
+  keys, taps, the empty library; arm64 built.
 
 ## Known, to do
+
+- PRIVATE (0.0.19) - THE OWNER 2026-12-09 01:55: "Important note -
+  fpcManager's server may be running on the same Pi" (the Pi 5 runs
+  bookmanagerd already): find it on 127.0.0.1 too, not only by its UDP
+  announcements (a broadcast may not come back to the same host); no port
+  of fpcReader's own (the web library's /slice on 127.0.0.1) may clash
+  with bookmanagerd's; a book it lists whose FILE is on this machine is
+  opened from the file (Epubunum ui-design-1 rules 2 and 4: "the copy on
+  the device is read first"), not streamed over the loopback.
 
 - Gapless (0.0.6): when a file is loaded, the next audio file (from its
   first clip's time) is appended to mpv's playlist (gapless-audio,
@@ -268,7 +299,7 @@ This file keeps what a session needs that the README does not.
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
 
-## Session handover (2026-12-09 01:3x, after fpcReader 17) - READ THIS FIRST
+## Session handover (2026-12-09 02:0x, after fpcReader 18) - READ THIS FIRST
 
 Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x) built fpcReader 01 - 09,
 Epubunum 761 and 762. Session 2 (00:36 - 00:5x, the owner: "continue")
@@ -293,7 +324,12 @@ WHERE IT STANDS
   README.md, notes/ui-design.md, CLAUDE.md - a touch screen's text 36 px
   at first), then 0.0.17 (17 on top of 16: src/fpcReader.lpr, README.md,
   notes/ui-design.md, CLAUDE.md - a touch screen's menus as large as its
-  text, uipx, "..." always). 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
+  text, uipx, "..." always), then 0.0.18 (18 on top of 17:
+  src/fpcReader.lpr, src/uSdl.pas, src/uLibrary.pas (new),
+  src/uReaderTables.pas, tools/gen_tables.py, README.md,
+  notes/ui-design.md, CLAUDE.md - the library and Downloaded). NEXT:
+  0.0.19 Private (fpcBookManager - "Known, to do" has the owner's same-Pi
+  note), 0.0.20 Public. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
   up to 0.0.10 (the owner 00:59: 0.0.9 and 0.0.10 both ran, the lines
   in the middle half on both; "about to do 11") - nothing else reported
   from them yet.

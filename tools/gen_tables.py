@@ -80,6 +80,9 @@ def items(lst):
 page = menu['menus']['page']
 w('  { A book\'s menu (state 3), in order. }')
 w('  MENU_PAGE: array[0..%d] of TMenuItem = (%s);' % (len(page) - 1, items(page)))
+lib = menu['menus']['library']
+w('  { The library\'s menu (states 1 and 2), in order. }')
+w('  MENU_LIBRARY: array[0..%d] of TMenuItem = (%s);' % (len(lib) - 1, items(lib)))
 subs = menu['submenus']
 flat = []
 heads = []
