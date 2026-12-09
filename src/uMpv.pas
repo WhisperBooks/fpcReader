@@ -21,6 +21,11 @@ uses
   Epub.Zip;
 
 type
+  { A streamed book's audio (Link-protocol 7): the address that plays
+    AEntrySize bytes stored from AEntryOffset (the entry's local header
+    there) - the server's /slice; False when it cannot be given. }
+  TRemoteAudio = function(AEntryOffset, AEntrySize: Int64; const AAudioPath: string; out AUrl: string): Boolean of object;
+
   { The narration's player. }
   TMpvPlayer = class
   private
@@ -39,6 +44,7 @@ type
     FPausedAt: QWord;          // GetTickCount64 when paused, 0 playing
     FIndexArg: Boolean;        // mpv 0.38 on: loadfile <url> <flags> <index> <options>
     FVersion: string;
+    FRemote: TRemoteAudio;
     procedure Command(const AArgs: array of string);
     function UrlFor(AZip: TEpubZipReader; const AAudioPath: string; out AHow: string): string;
     procedure LoadFile(const AUrl, AFlags: string; AStart: Double);
@@ -83,6 +89,9 @@ type
     { Milliseconds since it was paused (0 when playing or nothing loaded). }
     function PausedFor: QWord;
     property Speed: Double read FSpeed;
+    { Set for a streamed book (nil for a file): its stored audio is played
+      from the address this gives. }
+    property Remote: TRemoteAudio read FRemote write FRemote;
   end;
 
 { Loads libmpv; False with AError when it is not installed. }
@@ -434,6 +443,13 @@ begin
   if Idx < 0 then
     raise Exception.CreateFmt('No audio "%s" in the book', [AAudioPath]);
   E := AZip.Entries[Idx];
+  // a streamed book's stored audio: the server's /slice (Link-protocol 7)
+  if Assigned(FRemote) and (E.Method = 0) and (E.Flags and 1 = 0)
+    and FRemote(E.LocalOffset, E.Size, AAudioPath, Result) then
+  begin
+    AHow := 'streamed from its BookManager';
+    Exit;
+  end;
   if (E.Method = 0) and (E.Flags and 1 = 0) and (FBookFd >= 0)
     and (c_pread(FBookFd, @Hdr[0], 30, E.LocalOffset) = 30)
     and (PLongWord(@Hdr[0])^ = ZIP_LOCAL_HEADER) then

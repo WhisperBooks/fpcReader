@@ -56,6 +56,12 @@ This file keeps what a session needs that the README does not.
   method (0.0.10's LayoutMenu, x86-64: BtnW came out 0, -O1 right; a small
   program alone did not show it). Sizes are worked out step by step with
   ifs; a layout that looks wrong: log its numbers first.
+- fpcBookManager's common/ (uLinkCommon, uSha256: the link's constants,
+  ids, nonces, URL coding, every link-2 proof - one definition with
+  bookmanagerd's) is used as it is from the submodule
+  external/fpcBookManager (since 0.0.19; build.sh also takes
+  ../fpcBookManager or FPCBOOKMANAGER=...), as Epubunum's lib/ is. A
+  fault there goes to fpcBookManager.
 - THE UI FOLLOWS EPUBUNUM'S notes/ui-design.md (the owner 2026-12-09
   01:05; keys excepted, his choice): the menus' rows / conditions / order
   and the themes are GENERATED - src/uReaderTables.pas by
@@ -254,8 +260,42 @@ This file keeps what a session needs that the README does not.
   the workspace: 10 IDPF samples, 1280x800 and the HyperPixel's shape,
   keys, taps, the empty library; arm64 built.
 
+- 0.0.19 (02:12 - 02:3x, the owner: "next"): PRIVATE. uLink: TLink (a
+  thread) hears BookManagers' announcements (UDP 47820, SO_REUSEADDR),
+  looks for one on 127.0.0.1:47821-47830 every 10 s (the owner's same-Pi
+  note), proves each paired one (12a - /info?client&nonce, the address
+  connected to signed), lists /books signed (12b) every 20 s; pairing is
+  6a (no server of fpcReader's own): POST /pair?client=<id>&id=<id>, the
+  code from bookmanagerd's admin program typed here (a keypad on touch),
+  /pair/confirm -> the token in the ini's [linktokens] by server id;
+  [link] id (NewLinkId), name "fpcReader on <machine>". A book:
+  bookmanager://<id>/<path> through lib/'s EpubStreamOpener ->
+  TLinkBookStream (512 KiB signed /book blocks, 32 kept); its stored
+  audio: uMpv's Remote hook -> the local header read -> a signed /slice
+  URL for mpv; deflated: lib extracts it through the stream to the cache.
+  The library: Select library (Downloaded / Private), the pairing panel
+  (rule 5, 6c), Private's books (RemoteKeyOf: name-size-crc of the link
+  name) read on the scan thread, faint "Unavailable" when the server is
+  gone, "Downloaded" when its file is on this machine (read from it).
+  FOUND AND FIXED: the drawing's "draw again" (covers two a frame) was
+  overwritten after Render - 0.0.18's library loaded its covers only as
+  keys came (FRedraw now). SEEN in the workspace against a real
+  bookmanagerd 0.0.48 (built from fpcBookManager, a test copy writing its
+  code to a file): paired by the code, proved, 10 - 11 books listed with
+  covers (511 ms), books opened STREAMED with the reader's view of the
+  folder hidden (unshare -m + tmpfs), the narration played from /slice
+  (24.5 -> 32.5 s in 8 s, the server took the slice's proof), deflated
+  audio copied out, the server killed -> "gone" in 14 s, its books
+  faint; arm64 built. NOT on the Pi.
+
 ## Known, to do
 
+- PRIVATE - NOT YET: the link site (6b / 12c tickets - the owner's
+  readers pair with the Pi by his account now), a server of the reader's
+  own (Epubunum's usual way: the reader shows the code), Cached copies,
+  Download book, offers, one cover per book across servers / editions /
+  Downloaded (rule 3, 6a), Show unavailable books, the pairings' End
+  (Forget is in uLink, no row for it).
 - PRIVATE (0.0.19) - THE OWNER 2026-12-09 01:55: "Important note -
   fpcManager's server may be running on the same Pi" (the Pi 5 runs
   bookmanagerd already): find it on 127.0.0.1 too, not only by its UDP
@@ -265,6 +305,16 @@ This file keeps what a session needs that the README does not.
   opened from the file (Epubunum ui-design-1 rules 2 and 4: "the copy on
   the device is read first"), not streamed over the loopback.
 
+- SYNC + VERIFY (the owner 02:02, after pushing v0.0.17 and v0.0.18):
+  GitHub's main (cc76b17) byte for byte the files delivered; the
+  submodule at 36ffe3f = Epubunum's head (its notes and tables unmoved:
+  uReaderTables regenerated - identical); a fresh clone builds clean
+  (-vwnh, x86-64 and arm64) and runs library -> book -> menu -> back.
+  FOUND: Japanese (CJK) titles and text drawn as boxes - DejaVu has no
+  CJK glyphs and SDL2_ttf 2 has no fallback (the IDPF haruko sample);
+  wants a second face (Noto CJK if installed) chosen per run by
+  TTF_GlyphIsProvided32. Not built. Haruko declares no cover: its plain
+  cover is right.
 - Gapless (0.0.6): when a file is loaded, the next audio file (from its
   first clip's time) is appended to mpv's playlist (gapless-audio,
   prefetch-playlist); TakeEnded follows playlist-pos, makes the next the
@@ -299,7 +349,7 @@ This file keeps what a session needs that the README does not.
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
 
-## Session handover (2026-12-09 02:0x, after fpcReader 18) - READ THIS FIRST
+## Session handover (2026-12-09 02:3x, after fpcReader 19) - READ THIS FIRST
 
 Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x) built fpcReader 01 - 09,
 Epubunum 761 and 762. Session 2 (00:36 - 00:5x, the owner: "continue")
@@ -327,9 +377,12 @@ WHERE IT STANDS
   text, uipx, "..." always), then 0.0.18 (18 on top of 17:
   src/fpcReader.lpr, src/uSdl.pas, src/uLibrary.pas (new),
   src/uReaderTables.pas, tools/gen_tables.py, README.md,
-  notes/ui-design.md, CLAUDE.md - the library and Downloaded). NEXT:
-  0.0.19 Private (fpcBookManager - "Known, to do" has the owner's same-Pi
-  note), 0.0.20 Public. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
+  notes/ui-design.md, CLAUDE.md - the library and Downloaded), then
+  0.0.19 (19 on top of 18: src/fpcReader.lpr, src/uLink.pas (new),
+  src/uLibrary.pas, src/uMpv.pas, src/uSdl.pas, build.sh, README.md,
+  notes/ui-design.md, CLAUDE.md - Private; and the owner's `git
+  submodule add https://github.com/WhisperBooks/fpcBookManager.git
+  external/fpcBookManager`). NEXT: 0.0.20 Public. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
   up to 0.0.10 (the owner 00:59: 0.0.9 and 0.0.10 both ran, the lines
   in the middle half on both; "about to do 11") - nothing else reported
   from them yet.

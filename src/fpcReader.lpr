@@ -37,14 +37,16 @@ program fpcReader;
 uses
   cthreads,     // mpv calls back on its own threads: first, always
   SysUtils, Classes, Math, IniFiles,
-  uLog, uSdl, uMpv, uPage, uBacklight, uReaderTables, uLibrary, DateUtils,
+  uLog, uSdl, uMpv, uPage, uBacklight, uReaderTables, uLibrary, uLink, uLinkCommon, DateUtils,
+  Epub.Zip,
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.18';
+  VERSION = '0.0.19';
 
 type
-  TOverlay = (ovNone, ovContents, ovHelp, ovMenu, ovAbout);
+  TOverlay = (ovNone, ovContents, ovHelp, ovMenu, ovAbout, ovSelect, ovPair);
+  TLibKind = (lkDownloaded, lkPrivate);
 
   { A menu open: the page's (mrNone) or a submenu (its row), the row
     chosen in it. Submenus are a stack (Epubunum's ui-design.md 6). }
@@ -140,6 +142,18 @@ type
     FLibScan: TLibraryScan;               // reading the books
     FLibScanTicks: QWord;
     FLibCurrent: string;                  // the book read last (its file): the double cover
+    FLibKind: TLibKind;                   // the library shown (Select library)
+    FLibRescan: Boolean;                  // the link changed while a scan ran: again after it
+    // the link (Private): this reader's id and name, the pairing panel
+    FReaderId, FReaderName: string;
+    FSelSel: Integer;                     // Select library's row chosen
+    FSelRects, FPairRects, FKeyRects: array of TSDL_Rect;
+    FSelBox, FPairBox: TSDL_Rect;
+    FPairList: TLinkServerInfoArray;      // the BookManagers shown in the panel
+    FPairSel: Integer;
+    FPairId, FPairShown: string;          // asked for a code ('' = the list)
+    FPairCode, FPairMsg: string;
+    FLinkHead: TLinkBookStream;           // a streamed book's audio headers are read through it
     FTocRowY0, FTocRowH, FTocRows, FTocDragAcc: Integer;
     FTocWidest, FTocWidestPx: Integer;    // the contents' widest entry, at that text size
     FBacklight: TBacklight;
@@ -157,6 +171,7 @@ type
     FKeepAliveSecs: Integer;              // ... for so long; then the sound is closed
     FLastHighlightKey: Int64;
     FDirty, FQuit: Boolean;
+    FRedraw: Boolean;                     // set while drawing: draw again soon
     FToast: string;
     FToastUntil: UInt32;
     FOverlay: TOverlay;
@@ -213,9 +228,23 @@ type
     procedure LibCoverTex(I: Integer);
     procedure FreeLibTextures(AAll: Boolean);
     procedure DrawLibrary;
+    procedure LibBadge(const R: TSDL_Rect; const AText: string);
     procedure LibraryKey(ASym: Integer);
     procedure LibraryTap(X, Y: Integer);
     procedure OpenFromLibrary;
+    function LibName: string;
+    procedure SetLibKind(AKind: TLibKind);
+    procedure DrawSelect;
+    procedure SelectKey(ASym: Integer);
+    procedure SelectChoose(AIdx: Integer);
+    procedure OpenPairPanel;
+    procedure DrawPair;
+    procedure PairKey(ASym: Integer);
+    procedure PairTap(X, Y: Integer);
+    procedure PairChoose(AIdx: Integer);
+    procedure PairDigit(ADigit: Integer);
+    procedure PairConfirm;
+    function RemoteAudio(AEntryOffset, AEntrySize: Int64; const AAudioPath: string; out AUrl: string): Boolean;
     procedure DrawIcon(AKind: Integer; X, Y, ASize: Integer; AColor: Cardinal);
     function Playing: Boolean;
     procedure GoDark(const AWhy: string);
@@ -585,6 +614,21 @@ begin
     FLibColumns := 0;
   FLibBig := FSettings.ReadBool('library', 'currentlarger', True);
   FLibSel := 0;
+  if LowerCase(FSettings.ReadString('library', 'shown', 'downloaded')) = 'private' then
+    FLibKind := lkPrivate
+  else
+    FLibKind := lkDownloaded;
+  // this reader on the link: its id (made once, kept - Link-protocol 2)
+  // and its name (the machine's)
+  FReaderId := CleanId(FSettings.ReadString('link', 'id', ''));
+  if not LinkIsId(FReaderId) then
+    FReaderId := NewLinkId;
+  FSettings.WriteString('link', 'id', FReaderId);
+  FReaderName := MachineName;
+  if FReaderName = '' then
+    FReaderName := 'fpcReader'
+  else
+    FReaderName := 'fpcReader on ' + FReaderName;
   FFontPx := FSettings.ReadInteger('view', 'fontpx', 0);
   // the text flows to the width (no setting): 0.0.11's line width gone
   FSettings.DeleteKey('view', 'columnem');
@@ -617,6 +661,8 @@ begin
   FreeAndNil(FPage);
   FreeAndNil(FLayout);
   FreeAndNil(FBook);
+  FreeAndNil(FLinkHead);
+  FreeAndNil(GLink);   // after the book: its stream calls the link's servers
   FreeAndNil(FFonts);
   FLastClipOfAudio.Free;
   FSettings.Free;
@@ -644,6 +690,7 @@ end;
 
 procedure TReader.OpenBook(const AFileName: string);
 var
+  Arg, Path: string;
   T0: QWord;
   IdxFile: string;
   I, C, F, L: Integer;
@@ -653,11 +700,23 @@ var
   Job: TOpenJob;
 begin
   T0 := GetTickCount64;
-  FBookFile := ExpandFileName(AFileName);
-  Log('opening %s (%d KB)', [FBookFile, BookFileSize(FBookFile) div 1024]);
+  if Copy(AFileName, 1, Length(LINK_BOOK_SCHEME)) = LINK_BOOK_SCHEME then
+    FBookFile := AFileName   // a Private book: streamed (Link-protocol 7)
+  else
+    FBookFile := ExpandFileName(AFileName);
+  if Copy(FBookFile, 1, Length(LINK_BOOK_SCHEME)) = LINK_BOOK_SCHEME then
+    Log('opening %s (%d KB, streamed)', [FBookFile, LinkBookSize(FBookFile) div 1024])
+  else
+    Log('opening %s (%d KB)', [FBookFile, BookFileSize(FBookFile) div 1024]);
   // one cache per book as it is (name, size, time): the index (words,
   // clips) and the laid-out chapters
-  FBookKey := BookKeyOf(FBookFile);
+  if Copy(FBookFile, 1, Length(LINK_BOOK_SCHEME)) = LINK_BOOK_SCHEME then
+  begin
+    SplitLinkBookName(FBookFile, Arg, Path);
+    FBookKey := RemoteKeyOf(FBookFile, Path, LinkBookSize(FBookFile));
+  end
+  else
+    FBookKey := BookKeyOf(FBookFile);
   ForceDirectories(FCacheDir);
   IdxFile := IncludeTrailingPathDelimiter(FCacheDir) + FBookKey + '.idx';
   // read on a thread; the window shows how far it is (after a moment -
@@ -744,9 +803,17 @@ begin
   end;
   FHasSound := (Length(Clips) > 0) and (FPlayer <> nil);
   if FPlayer <> nil then
+  begin
     FPlayer.SetBook(FBookFile, FBookKey);
+    // a streamed book's audio: the server's /slice (Link-protocol 7)
+    FreeAndNil(FLinkHead);
+    if Copy(FBookFile, 1, Length(LINK_BOOK_SCHEME)) = LINK_BOOK_SCHEME then
+      FPlayer.Remote := RemoteAudio
+    else
+      FPlayer.Remote := nil;
+  end;
   Log(Format('%s: "%s" - %d words, %d documents, %d clips over %d audio file(s); opened in %d ms (%s)',
-    [ExtractFileName(FBookFile), FBook.Title, FBook.WordCount, Length(FBook.Documents), Length(Clips),
+    [ExtractFileName(StringReplace(UrlDecode(FBookFile), '\', '/', [rfReplaceAll])), FBook.Title, FBook.WordCount, Length(FBook.Documents), Length(Clips),
      FLastClipOfAudio.Count, GetTickCount64 - T0, BoolToStr(FBook.FromIndex, 'from the index', 'read, index saved')]));
   // the build in the caption: which one runs, seen at a glance
   SDL_SetWindowTitle(FWindow, PAnsiChar(FBook.Title + ' - fpcReader ' + VERSION));
@@ -1627,6 +1694,16 @@ begin
     MenuKey(Sym);
     Exit;
   end;
+  if FOverlay = ovSelect then
+  begin
+    SelectKey(Sym);
+    Exit;
+  end;
+  if FOverlay = ovPair then
+  begin
+    PairKey(Sym);
+    Exit;
+  end;
   if FOverlay = ovContents then
   begin
     ContentsKey(Sym);
@@ -2242,6 +2319,8 @@ begin
       Result := FHasSound;
     mrOpenBook:
       Result := FInLibrary and (FLibSel >= 0) and (FLibSel <= High(FLib)) and (FLib[FLibSel].Failed = '');
+    mrLink:
+      Result := GLink <> nil;   // Select library: Downloaded, Private
   else
     // a submenu: when it has a row; any other row: not in this reader yet
     if SubIndex(ARow) >= 0 then
@@ -2382,6 +2461,12 @@ begin
           OpenFromLibrary;
         end;
       mrLibrary: ShowLibrary;
+      mrLink:
+        begin
+          FSelSel := Ord(FLibKind);
+          FOverlay := ovSelect;
+          FReturnToMenu := True;
+        end;
     end;
   FDirty := True;
 end;
@@ -2557,7 +2642,7 @@ begin
     if (FLibSel >= 0) and (FLibSel <= High(FLib)) then
       Title := FLib[FLibSel].Title
     else
-      Title := 'Library : Downloaded';
+      Title := 'Library : ' + LibName;
     Title := TitleForBox(Title, UiWidth(Title, Round(Px * 1.1), 5) <= BoxW - 2 * Px);
   end
   else if FMenuStack[Lv].Menu = mrNone then
@@ -2671,6 +2756,21 @@ begin
   case FOverlay of
     ovHelp, ovAbout:
       CloseOverlay;
+    ovSelect:
+      begin
+        for I := 0 to High(FSelRects) do
+          if InRect(FSelRects[I], X, Y) then
+          begin
+            FSelSel := I;
+            SelectChoose(I);
+            FDirty := True;
+            Exit;
+          end;
+        if not InRect(FSelBox, X, Y) then
+          CloseOverlay;
+      end;
+    ovPair:
+      PairTap(X, Y);
     ovMenu:
       begin
         for I := 0 to High(FMenuRects) do
@@ -2742,7 +2842,11 @@ begin
   else if FOverlay = ovMenu then
     DrawMenu
   else if FOverlay = ovAbout then
-    DrawAbout;
+    DrawAbout
+  else if FOverlay = ovSelect then
+    DrawSelect
+  else if FOverlay = ovPair then
+    DrawPair;
   if (FToast <> '') and (SDL_GetTicks() < FToastUntil) then
   begin
     Px := Max(14, Round(FUiPx * 0.7));
@@ -2892,12 +2996,61 @@ end;
 
 procedure TReader.StartScan;
 var
-  Extra: TStringList;
-  I: Integer;
+  Extra, NoFolders: TStringList;
+  I, J: Integer;
+  Remote: TLibBookArray;
+  Servers: TLinkServerInfoArray;
+  B: TLibBook;
+  SR: TSearchRec;
 begin
   // the books read before, wherever they are, as well as the Books folders
   if FLibScan <> nil then
+  begin
+    FLibRescan := True;   // again when this one ends
     Exit;
+  end;
+  FLibRescan := False;
+  if FLibKind = lkPrivate then
+  begin
+    // Private (ui-design-1 1, 7): every paired BookManager's books on one
+    // shelf; one not reachable now shows its books faint
+    Remote := nil;
+    if GLink <> nil then
+      Servers := GLink.Snapshot
+    else
+      Servers := nil;
+    for I := 0 to High(Servers) do
+      if Servers[I].Paired then
+        for J := 0 to High(Servers[I].Books) do
+        begin
+          B := Default(TLibBook);
+          B.Remote := True;
+          B.FileName := LinkBookName(Servers[I].Id, Servers[I].Books[J].Path);
+          B.Key := RemoteKeyOf(B.FileName, Servers[I].Books[J].Path, Servers[I].Books[J].Size);
+          B.Title := ChangeFileExt(Servers[I].Books[J].Name, '');
+          B.ServerShown := Servers[I].Shown;
+          B.Size := Servers[I].Books[J].Size;
+          B.Available := Servers[I].Reachable;
+          // bookmanagerd on this machine: its file is read, not streamed
+          // (the owner 01:55; ui-design-1 rules 2 and 4)
+          if Servers[I].Local and (FindFirst(Servers[I].Books[J].Path, faAnyFile, SR) = 0) then
+          begin
+            if SR.Size = B.Size then
+              B.LocalCopy := Servers[I].Books[J].Path;
+            FindClose(SR);
+          end;
+          SetLength(Remote, Length(Remote) + 1);
+          Remote[High(Remote)] := B;
+        end;
+    NoFolders := TStringList.Create;
+    try
+      FLibScanTicks := GetTickCount64;
+      FLibScan := TLibraryScan.Create(NoFolders, NoFolders, FCacheDir, Remote);
+    finally
+      NoFolders.Free;
+    end;
+    Exit;
+  end;
   // the Books folder made when it is not there, as the Delphi reader does:
   // somewhere to put books
   for I := 0 to FLibFolders.Count - 1 do
@@ -2911,7 +3064,7 @@ begin
         > FSettings.ReadInteger('recent', FLibCurrent, 0)) then
         FLibCurrent := Extra[I];
     FLibScanTicks := GetTickCount64;
-    FLibScan := TLibraryScan.Create(FLibFolders, Extra, FCacheDir);
+    FLibScan := TLibraryScan.Create(FLibFolders, Extra, FCacheDir, nil);
   finally
     Extra.Free;
   end;
@@ -2932,21 +3085,27 @@ begin
     Want := FLibWant;
   FreeLibTextures(True);
   FLib := FLibScan.Books;
-  Log('library: Downloaded - %d book%s (%d read now, the rest from the cache) in %d ms; folders %s',
-    [Length(FLib), BoolToStr(Length(FLib) = 1, '', 's'), FLibScan.Fresh, GetTickCount64 - FLibScanTicks,
-     FLibFolders.DelimitedText]);
+  if FLibKind = lkPrivate then
+    Log('library: Private - %d book%s (%d read now, the rest from the cache) in %d ms',
+      [Length(FLib), BoolToStr(Length(FLib) = 1, '', 's'), FLibScan.Fresh, GetTickCount64 - FLibScanTicks])
+  else
+    Log('library: Downloaded - %d book%s (%d read now, the rest from the cache) in %d ms; folders %s',
+      [Length(FLib), BoolToStr(Length(FLib) = 1, '', 's'), FLibScan.Fresh, GetTickCount64 - FLibScanTicks,
+       FLibFolders.DelimitedText]);
   FreeAndNil(FLibScan);
   for I := 0 to High(FLib) do
     FLib[I].LastOpen := FSettings.ReadInteger('recent', FLib[I].FileName, 0);
   SortLibrary;
   FLibSel := 0;
   for I := 0 to High(FLib) do
-    if FLib[I].FileName = Want then
+    if (FLib[I].FileName = Want) or ((FLib[I].LocalCopy <> '') and (FLib[I].LocalCopy = Want)) then
       FLibSel := I;
   FLibWant := '';
   LayoutLibrary;
   LibScrollToSel(False);
   FDirty := True;
+  if FLibRescan then
+    StartScan;   // the link changed while it ran
 end;
 
 function SortKey(const S: string): string;
@@ -3177,6 +3336,24 @@ begin
     end;
 end;
 
+procedure TReader.LibBadge(const R: TSDL_Rect; const AText: string);
+var
+  Th: TTheme;
+  B: TSDL_Rect;
+  Px, W: Integer;
+begin
+  // a cover's label (ui-design-1 3.6): a tab at its foot, on the menu's colour
+  Th := GetTheme(FThemeIdx);
+  Px := EnsureRange(R.w div 11, 11, Round(FUiPx * 0.7));
+  W := UiWidth(AText, Px, 4) + Px;
+  if W > R.w then
+    W := R.w;
+  B := SdlRect(R.x + R.w - W, R.y + R.h - Round(Px * 1.6), W, Round(Px * 1.6));
+  SetDrawRgb(FRenderer, Th.Menu);
+  SDL_RenderFillRect(FRenderer, @B);
+  DrawText(AText, B.x + Px div 2, B.y + (B.h - TTF_FontHeight(FFonts.Get(Px, 4))) div 2, Px, 4, Th.Fg, W - Px);
+end;
+
 procedure TReader.DrawLibrary;
 var
   Th: TTheme;
@@ -3208,7 +3385,7 @@ begin
       Inc(Made);
     end;
     if not FLib[I].TexTried then
-      FDirty := True;
+      FRedraw := True;   // more covers next frame
     if FLib[I].Tex <> nil then
     begin
       // fitted inside its space, at the bottom of it
@@ -3250,6 +3427,17 @@ begin
     end;
     if FLib[I].Failed <> '' then
       DrawText('Cannot be read', R.x + 6, R.y + R.h div 2, 12, 4, Th.Dim, R.w - 12);
+    if FLib[I].Remote and not FLib[I].Available and (FLib[I].LocalCopy = '') then
+    begin
+      // a book that cannot be read now: faint, "Unavailable" (ui-design-1 6a)
+      SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_BLEND);
+      SetDrawRgb(FRenderer, Th.Bg, 170);
+      SDL_RenderFillRect(FRenderer, @R);
+      SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_NONE);
+      LibBadge(R, 'Unavailable');
+    end
+    else if FLib[I].Remote and (FLib[I].LocalCopy <> '') then
+      LibBadge(R, 'Downloaded');   // a file on this machine: read from it (rules 2, 4)
     if I = FLibSel then
     begin
       // the chosen cover's frame (the theme's coverFrame)
@@ -3278,9 +3466,9 @@ begin
     DrawIcon(0, (FLibBarH - Ico) div 2, (FLibBarH - Ico) div 2, Ico, Th.Fg);
     L := FLibBarH;
   end;
-  Title := Format('Library : Downloaded - %d Book%s', [Length(FLib), BoolToStr(Length(FLib) = 1, '', 's')]);
-  if FLibScan <> nil then
-    Title := 'Library : Downloaded';
+  Title := Format('Library : %s - %d Book%s', [LibName, Length(FLib), BoolToStr(Length(FLib) = 1, '', 's')]);
+  if (FLibScan <> nil) and (Length(FLib) = 0) then
+    Title := 'Library : ' + LibName;
   if FTouch then
     DrawText(Title, L, (FLibBarH - TTF_FontHeight(FFonts.Get(Px, 5))) div 2, Px, 5, Th.Fg, FOutW - L - Px)
   else
@@ -3289,7 +3477,16 @@ begin
     DrawText('M: menu   Enter: open', FOutW - Px, (FLibBarH - TTF_FontHeight(FFonts.Get(Round(Px * 0.8), 4))) div 2,
       Round(Px * 0.8), 4, Th.Dim, 0, True);
   // an empty library says why (4)
-  if (Length(FLib) = 0) and (FLibScan = nil) then
+  if (Length(FLib) = 0) and (FLibScan = nil) and (FLibKind = lkPrivate) then
+  begin
+    Px := Round(FUiPx * 0.8);
+    DrawText('No books from Private yet.', FOutW div 10, FLibBarH + Px * 2, Round(Px * 1.2), 5, Th.Fg, FOutW * 8 div 10);
+    DrawText('Private is the books of your own server (fpcBookManager), if installed.', FOutW div 10,
+      FLibBarH + Px * 4, Px, 4, Th.Fg, FOutW * 8 div 10);
+    DrawText('The menu''s Select library, then Private again: pair with it.', FOutW div 10,
+      FLibBarH + Round(Px * 5.5), Px, 4, Th.Fg, FOutW * 8 div 10);
+  end
+  else if (Length(FLib) = 0) and (FLibScan = nil) then
   begin
     Px := Round(FUiPx * 0.8);
     DrawText('No books here yet.', FOutW div 10, FLibBarH + Px * 2, Round(Px * 1.2), 5, Th.Fg, FOutW * 8 div 10);
@@ -3309,7 +3506,7 @@ begin
     R.y := (FOutH - R.h) div 2;
     SetDrawRgb(FRenderer, Th.Menu);
     SDL_RenderFillRect(FRenderer, @R);
-    DrawText('Getting books from Downloaded', R.x + Px, R.y + Px, Round(Px * 1.1), 5, Th.Fg, R.w - 2 * Px);
+    DrawText('Getting books from ' + LibName, R.x + Px, R.y + Px, Round(Px * 1.1), 5, Th.Fg, R.w - 2 * Px);
     I := FLibScan.Found;
     DrawText(Format('Book %d of %d - %s', [Min(I, FLibScan.Done + 1), I, FLibScan.GetCurrent]),
       R.x + Px, R.y + Round(Px * 3), Px, 4, Th.Dim, R.w - 2 * Px);
@@ -3322,7 +3519,7 @@ begin
     else
       D.w := 0;
     SDL_RenderFillRect(FRenderer, @D);
-    FDirty := True;
+    FRedraw := True;
   end;
 end;
 
@@ -3333,6 +3530,19 @@ begin
   if FLib[FLibSel].Failed <> '' then
   begin
     Toast(FLib[FLibSel].Title + ': ' + FLib[FLibSel].Failed);
+    Exit;
+  end;
+  if FLib[FLibSel].Remote and (FLib[FLibSel].LocalCopy <> '') then
+  begin
+    // the copy on the device is read first (ui-design-1 rule 4)
+    Log('library: open %s - its file on this machine, %s', [FLib[FLibSel].FileName, FLib[FLibSel].LocalCopy]);
+    if not EnterBook(FLib[FLibSel].LocalCopy, -1, False) then
+      ShowLibrary;
+    Exit;
+  end;
+  if FLib[FLibSel].Remote and not FLib[FLibSel].Available then
+  begin
+    Toast(FLib[FLibSel].ServerShown + ' is not reachable now');
     Exit;
   end;
   Log('library: open %s', [FLib[FLibSel].FileName]);
@@ -3426,6 +3636,453 @@ begin
   end;
 end;
 
+{ ---- the libraries: Select library; Private's pairing (Link-protocol 6a) ---- }
+
+function TReader.LibName: string;
+begin
+  // the names (ui-design-1 1, THE NAMES)
+  if FLibKind = lkPrivate then
+    Result := 'Private'
+  else
+    Result := 'Downloaded';
+end;
+
+procedure TReader.SetLibKind(AKind: TLibKind);
+begin
+  // another library shown: its first cover chosen (3.5)
+  CloseMenus;
+  if AKind = FLibKind then
+    Exit;
+  FLibKind := AKind;
+  if AKind = lkPrivate then
+    FSettings.WriteString('library', 'shown', 'private')
+  else
+    FSettings.WriteString('library', 'shown', 'downloaded');
+  FreeLibTextures(True);
+  FLib := nil;
+  FLibRects := nil;
+  FLibSel := 0;
+  FLibWant := '';
+  FLibScroll := 0;
+  FLibTarget := 0;
+  Log('library: %s shown', [LibName]);
+  StartScan;
+  FDirty := True;
+end;
+
+procedure TReader.SelectChoose(AIdx: Integer);
+var
+  Servers: TLinkServerInfoArray;
+  I: Integer;
+  Known: Boolean;
+begin
+  if AIdx = 0 then
+    SetLibKind(lkDownloaded)
+  else
+  begin
+    // Private: shown when the reader knows any of its books or a pairing
+    // (6c); with nothing of it known - or chosen again while shown - the
+    // pairing panel, and the library shown stays (rule 5)
+    Known := False;
+    if GLink <> nil then
+    begin
+      Servers := GLink.Snapshot;
+      for I := 0 to High(Servers) do
+        if Servers[I].Paired then
+          Known := True;
+    end;
+    if Known and (FLibKind <> lkPrivate) then
+      SetLibKind(lkPrivate)
+    else
+      OpenPairPanel;
+  end;
+end;
+
+procedure TReader.SelectKey(ASym: Integer);
+begin
+  case ASym of
+    SDLK_UP, SDLK_DOWN: FSelSel := 1 - FSelSel;
+    SDLK_RETURN, SDLK_KP_ENTER, SDLK_SPACE: SelectChoose(FSelSel);
+    SDLK_ESCAPE, SDLK_BACKSPACE: CloseOverlay;
+    SDLK_m: CloseMenus;
+  end;
+  FDirty := True;
+end;
+
+procedure TReader.DrawSelect;
+const
+  NAMES: array[0..1] of string = ('Downloaded', 'Private');
+  LINES: array[0..1] of string = ('The books on this device', 'From your own server (if installed)');
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, RowH, TitleH, I, W, H: Integer;
+begin
+  // Select library (ui-design-1 1): Downloaded, Private (Public: next)
+  Th := GetTheme(FThemeIdx);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_BLEND);
+  SetDrawRgb(FRenderer, 0, 120);
+  R := SdlRect(0, 0, FOutW, FOutH);
+  SDL_RenderFillRect(FRenderer, @R);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_NONE);
+  Px := Round(FUiPx * 0.8);
+  RowH := Round(Px * 3.2);
+  if FTouch and (RowH < FTouchPx) then
+    RowH := FTouchPx;
+  TitleH := Round(Px * 2.4);
+  W := BoxWidth(UiWidth(LINES[1], Round(Px * 0.8), 4) + 4 * Px);
+  H := TitleH + 2 * RowH + Px;
+  FSelBox := SdlRect((FOutW - W) div 2, (FOutH - H) div 2, W, H);
+  SetDrawRgb(FRenderer, Th.Menu);
+  SDL_RenderFillRect(FRenderer, @FSelBox);
+  DrawText('Select library', FSelBox.x + Px, FSelBox.y + (TitleH - TTF_FontHeight(FFonts.Get(Round(Px * 1.1), 5))) div 2,
+    Round(Px * 1.1), 5, Th.Fg, W - 2 * Px);
+  SetDrawRgb(FRenderer, Th.Accent);
+  R := SdlRect(FSelBox.x, FSelBox.y + TitleH - 2, W, 2);
+  SDL_RenderFillRect(FRenderer, @R);
+  SetLength(FSelRects, 2);
+  for I := 0 to 1 do
+  begin
+    R := SdlRect(FSelBox.x, FSelBox.y + TitleH + I * RowH, W, RowH);
+    FSelRects[I] := R;
+    if I = FSelSel then
+    begin
+      SetDrawRgb(FRenderer, Th.MenuChosen);
+      SDL_RenderFillRect(FRenderer, @R);
+    end;
+    if (I = Ord(FLibKind)) then
+      DrawText(NAMES[I] + '  (shown)', R.x + Px, R.y + Px div 2, Px, 5, Th.Fg, W - 2 * Px)
+    else
+      DrawText(NAMES[I], R.x + Px, R.y + Px div 2, Px, 5, Th.Fg, W - 2 * Px);
+    DrawText(LINES[I], R.x + Px, R.y + Round(Px * 1.75), Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
+  end;
+end;
+
+procedure TReader.OpenPairPanel;
+begin
+  // "Get books from BookManager": the servers heard; one chosen is asked
+  // for a code, which its admin program shows (6a)
+  FOverlay := ovPair;
+  FPairId := '';
+  FPairCode := '';
+  FPairMsg := '';
+  FPairSel := 0;
+  FDirty := True;
+end;
+
+procedure TReader.PairChoose(AIdx: Integer);
+var
+  Why: string;
+begin
+  if (AIdx < 0) or (AIdx > High(FPairList)) or (GLink = nil) then
+    Exit;
+  FPairSel := AIdx;
+  if FPairList[AIdx].Paired then
+  begin
+    // paired already: its books
+    SetLibKind(lkPrivate);
+    CloseMenus;
+    Exit;
+  end;
+  if FPairList[AIdx].Link < 2 then
+  begin
+    FPairMsg := FPairList[AIdx].Shown + ' needs updating';
+    Exit;
+  end;
+  Why := GLink.AskPair(FPairList[AIdx].Id);
+  if Why <> '' then
+  begin
+    FPairMsg := Why;
+    Log('link: pairing with %s: %s', [FPairList[AIdx].Shown, Why]);
+    Exit;
+  end;
+  FPairId := FPairList[AIdx].Id;
+  FPairShown := FPairList[AIdx].Shown;
+  FPairCode := '';
+  FPairMsg := '';
+end;
+
+procedure TReader.PairConfirm;
+var
+  Why, Token: string;
+begin
+  if (Length(FPairCode) <> 6) or (GLink = nil) then
+    Exit;
+  Why := GLink.ConfirmPair(FPairId, FPairCode, Token);
+  if Why <> '' then
+  begin
+    FPairMsg := Why;
+    FPairCode := '';
+    Log('link: pairing with %s: %s', [FPairShown, Why]);
+    Exit;
+  end;
+  // kept under the server's id (Link-protocol 6, zip 697)
+  FSettings.WriteString('linktokens', FPairId, Token);
+  Toast('Paired with ' + FPairShown);
+  FPairId := '';
+  SetLibKind(lkPrivate);
+  CloseMenus;
+  StartScan;
+end;
+
+procedure TReader.PairDigit(ADigit: Integer);
+begin
+  // a digit typed; -1 one taken back
+  if ADigit < 0 then
+    Delete(FPairCode, Length(FPairCode), 1)
+  else if Length(FPairCode) < 6 then
+    FPairCode := FPairCode + Chr(Ord('0') + ADigit);
+  FPairMsg := '';
+  FDirty := True;
+end;
+
+procedure TReader.PairKey(ASym: Integer);
+begin
+  if FPairId <> '' then
+  begin
+    // the code: the digits (the number pad's too), Backspace, Enter; Esc
+    // back to the list
+    if (ASym >= Ord('0')) and (ASym <= Ord('9')) then
+      PairDigit(ASym - Ord('0'))
+    else if (ASym >= SDLK_KP_1) and (ASym <= SDLK_KP_9) then
+      PairDigit(ASym - SDLK_KP_1 + 1)
+    else if ASym = SDLK_KP_0 then
+      PairDigit(0)
+    else
+      case ASym of
+        SDLK_BACKSPACE: PairDigit(-1);
+        SDLK_RETURN, SDLK_KP_ENTER: PairConfirm;
+        SDLK_ESCAPE:
+          begin
+            FPairId := '';
+            FPairMsg := '';
+          end;
+      end;
+  end
+  else
+    case ASym of
+      SDLK_UP: FPairSel := Max(0, FPairSel - 1);
+      SDLK_DOWN: FPairSel := Min(High(FPairList), FPairSel + 1);
+      SDLK_RETURN, SDLK_KP_ENTER, SDLK_SPACE: PairChoose(FPairSel);
+      SDLK_ESCAPE, SDLK_BACKSPACE: CloseOverlay;
+      SDLK_m: CloseMenus;
+    end;
+  FDirty := True;
+end;
+
+procedure TReader.PairTap(X, Y: Integer);
+var
+  I: Integer;
+begin
+  if not InRect(FPairBox, X, Y) then
+  begin
+    // beside the box: back (the code to the list, the list to the menu)
+    if FPairId <> '' then
+      FPairId := ''
+    else
+      CloseOverlay;
+    Exit;
+  end;
+  if FPairId <> '' then
+  begin
+    // the keypad: 1 - 9, then Delete, 0, OK
+    for I := 0 to High(FKeyRects) do
+      if InRect(FKeyRects[I], X, Y) then
+        case I of
+          0..8: PairDigit(I + 1);
+          9: PairDigit(-1);
+          10: PairDigit(0);
+          11: PairConfirm;
+        end;
+    Exit;
+  end;
+  for I := 0 to High(FPairRects) do
+    if InRect(FPairRects[I], X, Y) then
+    begin
+      PairChoose(I);
+      Exit;
+    end;
+end;
+
+procedure TReader.DrawPair;
+const
+  KEYS: array[0..11] of string = ('1', '2', '3', '4', '5', '6', '7', '8', '9', 'Delete', '0', 'OK');
+var
+  Th: TTheme;
+  R: TSDL_Rect;
+  Px, RowH, TitleH, I, W, H, Y, KeyW, KeyH, G: Integer;
+  S, State: string;
+begin
+  Th := GetTheme(FThemeIdx);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_BLEND);
+  SetDrawRgb(FRenderer, 0, 120);
+  R := SdlRect(0, 0, FOutW, FOutH);
+  SDL_RenderFillRect(FRenderer, @R);
+  SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_NONE);
+  if GLink <> nil then
+    FPairList := GLink.Snapshot
+  else
+    FPairList := nil;
+  Px := Round(FUiPx * 0.8);
+  TitleH := Round(Px * 2.4);
+  RowH := Round(Px * 2.2);
+  if FTouch and (RowH < FTouchPx * 4 div 5) then
+    RowH := FTouchPx * 4 div 5;
+  W := BoxWidth(Px * 26);
+  if FPairId = '' then
+    RowH := Round(Px * 3.2);   // the list: a server's name, under it how it stands
+  if FPairId <> '' then
+  begin
+    // the code, typed: on a touch screen a keypad (4 rows of 3)
+    G := Px div 2;
+    KeyH := RowH;
+    if FTouch then
+      H := TitleH + Round(Px * 5) + 4 * KeyH + 5 * G
+    else
+      H := TitleH + Round(Px * 7);
+    if H > FOutH - 8 then
+    begin
+      KeyH := (FOutH - 8 - TitleH - Round(Px * 5) - 5 * G) div 4;
+      H := FOutH - 8;
+    end;
+    FPairBox := SdlRect((FOutW - W) div 2, (FOutH - H) div 2, W, H);
+    SetDrawRgb(FRenderer, Th.Menu);
+    SDL_RenderFillRect(FRenderer, @FPairBox);
+    DrawText('Pair with ' + FPairShown, FPairBox.x + Px, FPairBox.y + (TitleH - TTF_FontHeight(FFonts.Get(Round(Px * 1.1), 5))) div 2,
+      Round(Px * 1.1), 5, Th.Fg, W - 2 * Px);
+    SetDrawRgb(FRenderer, Th.Accent);
+    R := SdlRect(FPairBox.x, FPairBox.y + TitleH - 2, W, 2);
+    SDL_RenderFillRect(FRenderer, @R);
+    Y := FPairBox.y + TitleH + Px div 2;
+    if FPairMsg <> '' then
+      DrawText(FPairMsg, FPairBox.x + Px, Y, Round(Px * 0.8), 4, Th.Fg, W - 2 * Px)
+    else
+      DrawText('The code its admin program shows:', FPairBox.x + Px, Y, Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
+    // the six places
+    S := '';
+    for I := 1 to 6 do
+    begin
+      if I <= Length(FPairCode) then
+        S := S + FPairCode[I]
+      else
+        S := S + '_';
+      if I < 6 then
+        S := S + ' ';
+    end;
+    DrawText(S, FPairBox.x + (W - UiWidth(S, Round(Px * 1.6), 5)) div 2, Y + Round(Px * 1.4), Round(Px * 1.6), 5,
+      Th.Fg);
+    SetLength(FKeyRects, 0);
+    if FTouch then
+    begin
+      SetLength(FKeyRects, 12);
+      KeyW := (W - 4 * G) div 3;
+      for I := 0 to 11 do
+      begin
+        R := SdlRect(FPairBox.x + G + (I mod 3) * (KeyW + G),
+          FPairBox.y + TitleH + Round(Px * 4.5) + (I div 3) * (KeyH + G), KeyW, KeyH);
+        FKeyRects[I] := R;
+        SetDrawRgb(FRenderer, Th.MenuChosen);
+        SDL_RenderFillRect(FRenderer, @R);
+        DrawText(KEYS[I], R.x + (R.w - UiWidth(KEYS[I], Px, 5)) div 2, R.y + (R.h - TTF_FontHeight(FFonts.Get(Px, 5))) div 2,
+          Px, 5, Th.Fg);
+      end;
+    end
+    else
+      DrawText('Enter: pair   Backspace: a digit back   Esc: back', FPairBox.x + Px,
+        FPairBox.y + H - Round(Px * 1.6), Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
+    Exit;
+  end;
+  // the list: every BookManager heard, and how it stands
+  H := TitleH + Max(1, Length(FPairList)) * RowH + Round(Px * 2.6);
+  if H > FOutH - 8 then
+    H := FOutH - 8;
+  FPairBox := SdlRect((FOutW - W) div 2, (FOutH - H) div 2, W, H);
+  SetDrawRgb(FRenderer, Th.Menu);
+  SDL_RenderFillRect(FRenderer, @FPairBox);
+  DrawText('Get books from BookManager', FPairBox.x + Px,
+    FPairBox.y + (TitleH - TTF_FontHeight(FFonts.Get(Round(Px * 1.1), 5))) div 2, Round(Px * 1.1), 5, Th.Fg, W - 2 * Px);
+  SetDrawRgb(FRenderer, Th.Accent);
+  R := SdlRect(FPairBox.x, FPairBox.y + TitleH - 2, W, 2);
+  SDL_RenderFillRect(FRenderer, @R);
+  SetLength(FPairRects, Length(FPairList));
+  FPairSel := EnsureRange(FPairSel, 0, Max(0, High(FPairList)));
+  if Length(FPairList) = 0 then
+    DrawText('Looking for BookManagers on this network...', FPairBox.x + Px, FPairBox.y + TitleH + Px div 2, Px, 4,
+      Th.Dim, W - 2 * Px);
+  for I := 0 to High(FPairList) do
+  begin
+    R := SdlRect(FPairBox.x, FPairBox.y + TitleH + I * RowH, W, RowH);
+    FPairRects[I] := R;
+    if I = FPairSel then
+    begin
+      SetDrawRgb(FRenderer, Th.MenuChosen);
+      SDL_RenderFillRect(FRenderer, @R);
+    end;
+    if FPairList[I].Link < 2 then
+      State := 'needs updating'
+    else if FPairList[I].Paired and FPairList[I].Reachable then
+      State := Format('paired - %d books', [Length(FPairList[I].Books)])
+    else if FPairList[I].Paired then
+      State := 'paired - ' + FPairList[I].Note
+    else
+      State := 'not paired: choose to pair';
+    if FPairList[I].Local then
+      State := 'this machine - ' + State;
+    DrawText(FPairList[I].Shown, R.x + Px, R.y + Px div 2, Px, 5, Th.Fg, W - 2 * Px);
+    DrawText(State, R.x + Px, R.y + Round(Px * 1.75), Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
+  end;
+  if FPairMsg <> '' then
+    S := FPairMsg
+  else if FTouch then
+    S := 'Tap one to pair with it'
+  else
+    S := 'Enter: pair with it (its admin program then shows a code)   Esc: back';
+  DrawText(S, FPairBox.x + Px, FPairBox.y + H - Round(Px * 1.8), Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
+  FRedraw := True;   // the list changes as servers are heard
+end;
+
+function TReader.RemoteAudio(AEntryOffset, AEntrySize: Int64; const AAudioPath: string; out AUrl: string): Boolean;
+var
+  Id, Path, Ext, Kind: string;
+  S: TLinkServer;
+  Hdr: TBytes;
+  NameLen, ExtraLen: Integer;
+begin
+  // a stored audio entry of a streamed book: its data's offset from its
+  // local header (30 bytes + name + extra), then the server's /slice
+  Result := False;
+  AUrl := '';
+  if (GLink = nil) or not SplitLinkBookName(FBookFile, Id, Path) then
+    Exit;
+  S := GLink.ServerOf(Id);
+  if (S = nil) or not S.Proved then
+    Exit;
+  try
+    if FLinkHead = nil then
+      FLinkHead := TLinkBookStream.Create(S, Path, LinkBookSize(FBookFile));
+    Hdr := nil;
+    SetLength(Hdr, 30);
+    FLinkHead.Position := AEntryOffset;
+    FLinkHead.ReadBuffer(Hdr[0], 30);
+    if PLongWord(@Hdr[0])^ <> $04034B50 then
+      Exit;
+    NameLen := Hdr[26] or (Hdr[27] shl 8);
+    ExtraLen := Hdr[28] or (Hdr[29] shl 8);
+    Ext := LowerCase(ExtractFileExt(AAudioPath));
+    if Ext = '.mp3' then
+      Kind := 'audio/mpeg'
+    else if Ext = '.ogg' then
+      Kind := 'audio/ogg'
+    else
+      Kind := 'audio/mp4';
+    AUrl := LinkSliceUrl(S, Path, AEntryOffset + 30 + NameLen + ExtraLen, AEntrySize, Kind);
+    Result := True;
+  except
+    on E: Exception do
+      Log('audio: %s - its header not read: %s', [AAudioPath, E.Message]);
+  end;
+end;
+
 procedure TReader.SavePlace;
 var
   W: Integer;
@@ -3455,6 +4112,7 @@ end;
 procedure TReader.Run;
 var
   Err, BookArg, Arg, Why: string;
+  Tokens: TStringList;
   I, WinW, WinH, StartWord, Timeout, X, Y, NTouch: Integer;
   Flags, Now: UInt32;
   Full, PlayAtStart, Animating, ForceTouch, Shot: Boolean;
@@ -3677,6 +4335,18 @@ begin
   SetDrawRgb(FRenderer, GetTheme(FThemeIdx).Bg);   // not a black window until then
   SDL_RenderClear(FRenderer);
   EndFrame(False);
+  // the link (the Private library): this reader's pairings are its own
+  Tokens := TStringList.Create;
+  try
+    FSettings.ReadSectionValues('linktokens', Tokens);
+    GLink := TLink.Create(FReaderId, FReaderName, Tokens);
+    Log('link: this reader is "%s" (%s); %d pairing(s); link 2, a reader without a server (pairs by a code typed here)',
+      [FReaderName, FReaderId, Tokens.Count]);
+  finally
+    Tokens.Free;
+  end;
+  EpubStreamOpener := OpenLinkBook;
+
   if BookArg <> '' then
   begin
     if not EnterBook(BookArg, StartWord, PlayAtStart) then
@@ -3694,6 +4364,23 @@ begin
   Ev := Default(TSDL_Event);
   while not FQuit do
   begin
+    if GLink <> nil then
+    begin
+      Arg := GLink.TakeLog;
+      if Arg <> '' then
+      begin
+        Tokens := TStringList.Create;
+        try
+          Tokens.Text := Arg;
+          for I := 0 to Tokens.Count - 1 do
+            Log(Tokens[I]);
+        finally
+          Tokens.Free;
+        end;
+      end;
+      if GLink.TakeChanged and FInLibrary and (FLibKind = lkPrivate) then
+        StartScan;   // a BookManager came, went or listed: Private again
+    end;
     if FInLibrary then
     begin
       PollScan;
@@ -3725,12 +4412,15 @@ begin
       EndFrame(Shot);
       if Shot then
         FQuit := True;
-      FDirty := Animating;
+      // what the drawing asked for: another frame (covers still to load,
+      // a list that changes) - the 0.0.18 library lost it here
+      FDirty := Animating or FRedraw;
+      FRedraw := False;
     end;
     Flush(Output);   // the log reaches a pipe or a file as it happens
     // wait: often while something moves or plays (and is seen), seldom
     // when nothing does
-    if Animating or (Playing and not FDark) or (FShotFile <> '') then
+    if Animating or (Playing and not FDark) or (FShotFile <> '') or FDirty then
       Timeout := 16
     else
       Timeout := 250;

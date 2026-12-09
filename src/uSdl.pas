@@ -94,6 +94,9 @@ const
   SDLK_KP_MINUS = $40000056;
   SDLK_KP_PLUS = $40000057;
   SDLK_KP_ENTER = $40000058;
+  SDLK_KP_1 = $40000059;      // the number pad's 1 - 9 follow it, then 0
+  SDLK_KP_9 = $40000061;
+  SDLK_KP_0 = $40000062;
   SDLK_AUDIOPLAY = $40000105;   // a keyboard's media keys
   SDLK_AUDIOSTOP = $40000104;
   SDLK_AUDIONEXT = $40000102;

@@ -15,7 +15,7 @@ interface
 
 uses
   Classes, SysUtils, IniFiles, Math,
-  uSdl, Epub.Book;
+  uSdl, Epub.Book, Epub.Zip;
 
 type
   TLibBook = record
@@ -25,6 +25,12 @@ type
     Thumb: string;        // the cover's thumbnail in the cache, '' none
     Failed: string;       // why it cannot be opened, '' when it can
     LastOpen: Int64;      // when it was last opened (Unix time), 0 never
+    // a Private book (a BookManager's): bookmanager://<id>/<path> as FileName
+    Remote: Boolean;
+    ServerShown: string;  // its BookManager, by its nick or name
+    Size: Int64;          // as /books lists it
+    Available: Boolean;   // its BookManager reachable now (else shown faint)
+    LocalCopy: string;    // the same file on this machine (bookmanagerd on this Pi): read from it
     Tex: PSDL_Texture;    // the thumbnail on the screen (made when seen)
     TexW, TexH: Integer;
     TexTried: Boolean;
@@ -36,6 +42,7 @@ type
   TLibraryScan = class(TThread)
   public
     Folders, Extra: TStringList;    // the folders looked through; files read before
+    Remote: TLibBookArray;          // Private's books: their headers read (through the link) or cached
     CacheDir: string;
     Books: TLibBookArray;
     Found, Done: LongInt;
@@ -43,7 +50,7 @@ type
     Lock: TRTLCriticalSection;
     Current: string;
     Fresh: Integer;                 // books read (not from the cache)
-    constructor Create(AFolders, AExtra: TStrings; const ACacheDir: string);
+    constructor Create(AFolders, AExtra: TStrings; const ACacheDir: string; const ARemote: TLibBookArray);
     destructor Destroy; override;
     procedure Execute; override;
     function GetCurrent: string;
@@ -55,6 +62,9 @@ function SafeName(const S: string): string;
 function BookKeyOf(const AFile: string): string;
 { The Books folder: ~/Documents/EpubUnum/Books. }
 function DefaultBooksFolder: string;
+{ A Private book's key: its file's name, size and a check of its server
+  and path (a name of the link, not a file here). }
+function RemoteKeyOf(const AName, APath: string; ASize: Int64): string;
 
 implementation
 
@@ -87,6 +97,12 @@ end;
 function BookKeyOf(const AFile: string): string;
 begin
   Result := SafeName(ExtractFileName(AFile)) + '-' + IntToStr(FileSizeOf(AFile)) + '-' + IntToStr(FileAge(AFile));
+end;
+
+function RemoteKeyOf(const AName, APath: string; ASize: Int64): string;
+begin
+  Result := SafeName(ExtractFileName(StringReplace(APath, '\', '/', [rfReplaceAll]))) + '-' + IntToStr(ASize) + '-'
+    + IntToHex(EpubCrc32(0, PByte(AName), Length(AName)), 8);
 end;
 
 function DefaultBooksFolder: string;
@@ -203,8 +219,9 @@ end;
 
 { ---- TLibraryScan ---- }
 
-constructor TLibraryScan.Create(AFolders, AExtra: TStrings; const ACacheDir: string);
+constructor TLibraryScan.Create(AFolders, AExtra: TStrings; const ACacheDir: string; const ARemote: TLibBookArray);
 begin
+  Remote := Copy(ARemote);
   Folders := TStringList.Create;
   Folders.Assign(AFolders);
   Extra := TStringList.Create;
@@ -348,6 +365,71 @@ begin
         end;
         if B.Title = '' then
           B.Title := ChangeFileExt(ExtractFileName(F), '');
+        Books[N] := B;
+        Inc(N);
+        InterlockedExchange(Done, N);
+      end;
+      // Private's books: by their key; read through the link when not in the
+      // cache and their BookManager is reachable
+      InterlockedExchange(Found, Files.Count + Length(Remote));
+      SetLength(Books, N + Length(Remote));
+      for I := 0 to High(Remote) do
+      begin
+        B := Remote[I];
+        EnterCriticalSection(Lock);
+        Current := B.Title;
+        LeaveCriticalSection(Lock);
+        Sec := B.Key;
+        if Ini.ReadString(Sec, 'v', '') = CACHE_VERSION then
+        begin
+          B.Title := Ini.ReadString(Sec, 'title', B.Title);
+          B.Author := Ini.ReadString(Sec, 'author', '');
+          B.AuthorSort := Ini.ReadString(Sec, 'authorsort', '');
+          B.Identifier := Ini.ReadString(Sec, 'id', '');
+          B.Date := Ini.ReadString(Sec, 'date', '');
+          B.Subject := Ini.ReadString(Sec, 'subject', '');
+          B.Thumb := Ini.ReadString(Sec, 'thumb', '');
+          if (B.Thumb <> '') and not FileExists(B.Thumb) then
+            B.Thumb := '';
+        end
+        else if B.Available then
+        begin
+          Inc(Fresh);
+          try
+            // a local copy is read from the file; else through the link
+            if B.LocalCopy <> '' then
+              Book := TEpubBook.CreateHeader(B.LocalCopy)
+            else
+              Book := TEpubBook.CreateHeader(B.FileName);
+            try
+              if Trim(Book.Title) <> '' then
+                B.Title := Trim(Book.Title);
+              if Book.Creators.Count > 0 then
+                B.Author := Trim(Book.Creators[0]);
+              B.AuthorSort := Trim(Book.CreatorFileAs);
+              B.Identifier := Book.Identifier;
+              B.Date := Book.Date;
+              if Book.Subjects.Count > 0 then
+                B.Subject := Trim(Book.Subjects[0]);
+              B.Thumb := MakeThumb(Book, IncludeTrailingPathDelimiter(CacheDir) + 'thumbs/' + B.Key);
+            finally
+              Book.Free;
+            end;
+            Ini.WriteString(Sec, 'v', CACHE_VERSION);
+            Ini.WriteString(Sec, 'file', B.FileName);
+            Ini.WriteString(Sec, 'title', B.Title);
+            Ini.WriteString(Sec, 'author', B.Author);
+            Ini.WriteString(Sec, 'authorsort', B.AuthorSort);
+            Ini.WriteString(Sec, 'id', B.Identifier);
+            Ini.WriteString(Sec, 'date', B.Date);
+            Ini.WriteString(Sec, 'subject', B.Subject);
+            Ini.WriteString(Sec, 'thumb', B.Thumb);
+            Changed := True;
+          except
+            on E: Exception do
+              B.Failed := E.Message;   // not kept: tried again next time
+          end;
+        end;
         Books[N] := B;
         Inc(N);
         InterlockedExchange(Done, N);

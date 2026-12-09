@@ -41,7 +41,7 @@ fpcReader. When Epubunum's tables change (a new revision):
 
 then this note's "Synced with" and the sections the change touches.
 
-## 1. The libraries - DOWNLOADED BUILT (0.0.18); Private, Public NEXT
+## 1. The libraries - DOWNLOADED (0.0.18), PRIVATE (0.0.19) BUILT; Public NEXT
 
 The owner 2026-12-09 01:48: "Libraries?" - all three, in Epubunum's
 order: Downloaded (0.0.18), Private (fpcBookManager - which may run on
@@ -59,8 +59,23 @@ the same Pi: the owner 01:55), Public. Cached with Private.
 - **Rule 3, one entry for one book** - NOT YET: a book is its FILE here
   (two copies of one book are two covers); its place is kept by the
   file's name, size and time.
-- Rules 5 - 7 (several libraries, Cached, unavailable books, editions) -
-  NOT YET, with Private.
+- **Private** - SAME (0.0.19): every paired BookManager's books on one
+  shelf ("Library : Private - N Books"), read through the link
+  (Link-protocol 7: blocks of 512 KiB by signed /book, the last 32 kept;
+  the narration by a signed /slice - nothing copied; deflated audio copied
+  out once into the cache). OWN: a BookManager ON THIS MACHINE (the
+  owner 2026-12-09 01:55) is looked for on 127.0.0.1 too, and a book of
+  it whose file is here is read from the file (rules 2, 4).
+- **Select library** - SAME rows' words: Downloaded ("The books on this
+  device"), Private ("From your own server (if installed)"); Public NOT
+  YET; Cached NOT YET.
+- **Rule 5** (a library with nothing to show leaves the view as it was:
+  the pairing panel) and **6c** (chosen again while shown: the panel) -
+  SAME. **6a** (unavailable: faint, "Unavailable") - SAME, always shown
+  (Show unavailable books NOT YET). **7** (one shelf) - SAME.
+- **Rule 3 across libraries** (a Private book that is a Downloaded file
+  here by its identity, labelled so) - NOT YET but for the same machine's
+  files; one cover per book across servers and editions (6a) NOT YET.
 
 ## 2. What a reader checks before it shows a book - NOT YET
 
@@ -85,7 +100,9 @@ section's checks (a book's rights, its parts present) are made here yet.
   columns), the cover stays on its book. The frame: the theme's
   coverFrame. The grid scrolls just enough to keep it whole in view (a
   cover taller than the view: its top).
-- **3.6 labels on a cover** - NOT YET (no other library to label from).
+- **3.6 labels on a cover** - SAME in part (0.0.19): "Downloaded" (a
+  Private book read from its file here), "Unavailable"; a tab at the
+  cover's foot. "Cached" NOT YET.
 - **A cover's click opens it** - SAME (3c's mouse rule; a finger: a tap).
 - **Getting books** (6d's box) - SAME look: "Getting books from
   Downloaded - Book n of N - <file>" with a bar, after 300 ms; headers
@@ -194,9 +211,26 @@ Kept in `~/.config/fpcreader/fpcreader.ini`:
 "No books here yet." and where Downloaded looks, and how to add a folder.
 NOT YET: Epubunum's own words and Public's offer (with Public).
 
-## 5. Pairing with BookManager - NOT YET
+## 5. Pairing with BookManager - IN PART (0.0.19)
 
-Link-protocol.md; fpcBookManager is the server (CLAUDE.md NEXT).
+- **Link 2 only** - SAME (Link-protocol 12, 12d): /info proves the
+  pairing (the address connected to signed) before anything is sent;
+  calls carry X-Link-Id / Session / Nonce / Proof, never the token; the
+  player's /slice its own proof; a server of link 1: "needs updating",
+  nothing sent. The proofs are fpcBookManager's common/ (the submodule):
+  one definition with bookmanagerd's.
+- **The 6-digit code** - DIFFERS from most readers: fpcReader has no
+  server of its own, so it pairs as Link-protocol 6a's reader without a
+  server (the Vega reader): it asks the server for a code, the admin
+  program shows it (bookmanagerd prints none), it is typed here - a
+  keypad on a touch screen. The token kept under the server's id
+  (`[linktokens]`). Epubunum's way - the reader shows the code, typed
+  into BookManager - needs a server of the reader's own: NOT YET.
+- **The link site** (6b, code-only, tickets - 12c) - NOT YET: the
+  owner's account pairing (the way his readers pair with the Pi now).
+- **The panel**: "Get books from BookManager" - the servers heard, each
+  with how it stands (this machine, paired - N books, needs updating,
+  not paired). Shown by its nick, else its name (section 2) - SAME.
 
 ## 6. The menus - SAME (0.0.14), but for what is noted
 
@@ -295,10 +329,11 @@ it, a headset's keys work in the dark. README "The Pi Zero 2 W".
 
 ## 7. Where each reader stands
 
-fpcReader 0.0.15 (2026-12-09): the menus and the themes of revisions 30
+fpcReader 0.0.19 (2026-12-09): the menus and the themes of revisions 30
 and 4; Highlighting - SEEN on the Pi 5 (0.0.14, 01:29: the Reading
-submenu, the sentence lit). The page's margins: a fiftieth of the width a
-side, whatever the text's size (0.0.15).
+submenu, the sentence lit); the library with Downloaded (0.0.18) and
+Private (0.0.19: pairing by a code typed here, link 2, streaming) - not
+yet seen on a Pi.
 OWED, in Epubunum's order: the library (1, 3, 4), the checks (2),
 pairing (5), Reading modes (6b), System / User-Defined themes and Modify
 Theme Colours (3b2), the foot (3c0, OPEN), the keyboard table (3c,
