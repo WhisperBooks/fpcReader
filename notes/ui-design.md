@@ -196,7 +196,12 @@ Right: change   Esc: back") and nothing with a finger - but the method is
 the LAYOUT (a touch screen found, or `--touch`), not the last input.
 Controls (Settings > Controls) is fpcReader's help list - the keys, or
 what a finger does - with no picture (Epubunum's Controls page: a
-picture above the rows).
+picture above the rows); a finger's rows say "Tap a word: play from it"
+(0.0.24 - the two spaces of the keys' rows read as a word missing on the
+Zero). OWN: with no sound output (mpv: "Could not open/initialize audio
+device"), the reading stops at its word, kept as the place, and "No sound
+output: a USB sound adapter or Bluetooth" is shown for 6 s (0.0.24 - the
+Zero 2 W said Playing with no sound).
 
 ## 3e. What a reader remembers between runs - DIFFERS (in part)
 

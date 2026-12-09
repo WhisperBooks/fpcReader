@@ -34,7 +34,89 @@ This file keeps what a session needs that the README does not.
   Bluetooth share one 2.4 GHz radio). Arrives 2026-12-09 about 12:40
   (the owner 00:42: "about 12 hours"). The same
   aarch64 binary, built on the Pi 5. Probably Pi OS Lite: SDL2's
-  KMS/DRM driver, no desktop.
+  KMS/DRM driver, no desktop. ARRIVED 2026-12-09 14:00 (the owner: "Pi Zero 2W
+  just arrived"): set up by notes/pi-zero2w.md (in zip 21). 14:13 ssh
+  "Connection refused" = its first boot (cloud-init on Trixie) not done;
+  14:15 in (kernel 6.18.65+rpt-rpi-v8, aarch64, 192.168.1.169); the
+  setup's commands run before the HyperPixel was fitted (the overlay is
+  harmless without it); a 128 GB card ("lots of book space for server" -
+  bookmanagerd on the Zero offered as an fpcBookManager matter, later).
+  14:52 the owner: "We have a functional Pi Zero 2W". 14:55 FIRST RUN
+  (0.0.21, --rotate 90): `window: 480x800 pixels; video driver KMSDRM`,
+  `touch: 1 touch device(s)` (the touch layout), `backlight:
+  /sys/class/backlight/backlight (brightness 1 of 1)` (on / off only; the
+  udev rule took), `size: 800x480 pixels (window 480x800, turned 90),
+  text 36 px`, cores 4, mpv v0.40.0, both BookManagers heard within a
+  second (the Pi 5 at 192.168.1.128, the Mac). The start was slow: mpv
+  loaded in 3.9 s, the window in 3.5 s - 7.6 s to the library (a first,
+  cold start?). The owner: "Going to start again with 270" (90 was the
+  wrong way up for how he holds it).
+  The second start (14:56, --rotate 270): 1.5 s to the library (mpv 1.1 s,
+  the window 0.35 s) - the first's 7.6 s was a cold start. No input in
+  two minutes, then "screen off (idle 120 s): the backlight".
+  14:58 "tap's doing nothing", 15:00 "the screen went off cos touch isn't
+  working": SDL 2's evdev (KMS/DRM, no desktop) sends a touch with a NULL
+  window, and SDL_SendTouch makes mouse events of a touch only with a
+  window - so only SDL_FINGER* came, and fpcReader took only the mouse
+  (the touches were not input either: the backlight went off at 120 s).
+- 0.0.22 (15:0x): FingerAsMouse - SDL_FINGERDOWN / MOTION / UP of the
+  first finger made the mouse event SDL makes under a desktop (left
+  button, which = SDL_TOUCH_MOUSEID, x / y = the finger's fraction of
+  FWinW x FWinH), first in the event loop, so every tap, drag, flick and
+  wake is as before; a second finger left out; SDL_TOUCH_MOUSE_EVENTS=0
+  so a desktop's touches are not taken twice; the log's "touch: the
+  first finger at u, v of the panel - window pixel x, y" once. SEEN in
+  the workspace: the mouse's taps as before (800x480 touch layout), and
+  finger events (SDL_MOUSE_TOUCH_EVENTS=1 - a test only) read right
+  (0.038, 0.052 -> pixel 30, 25); arm64 built. NOT on the panel.
+- 0.0.22 SEEN on the Zero (15:08 - 15:13, the owner 15:16: "Not bad at
+  all"): TOUCH WORKS ("the first finger at 0.008, 0.150 of the panel -
+  window pixel 3, 120", the menu by a finger); JOINED link.epubunum.com
+  from the Zero and paired by ticket with the Mac (31 books) and the Pi 5
+  (30) - 61 books, "7 copies of a book shown once"; the FIRST reading of
+  Private's headers over the Zero's Wi-Fi was slow: 31 in 29.3 s, 61 in
+  76.7 s (cached after); the Pi 5 "is gone" twice (15:10:29, 15:10:42)
+  and proved again within 1.5 s - announcements missed (Wi-Fi power
+  saving? the headers' reading?); Ender's Shadow (440 MB) opened
+  STREAMED in 11.6 s (book 5.3 s, text 3.6 s, index 1.1 s, clip map
+  1.5 s), document 7 laid out in 284 ms; "play from word -1: clip 0" (no
+  place yet); NO SOUND: ao/alsa "Playback open error: Unknown error 524"
+  - the Zero has no output but the mini HDMI's (a USB dongle or
+  Bluetooth); screen off at 120 s and on again by a touch. The owner:
+  "I feel a bit scared moving the thing around ... How can I grab?"
+- 0.0.23 (15:1x): THE GRAB - kill -USR1 (pkill -USR1 -x fpcReader):
+  GrabSignal sets GGrab; the loop draws a frame, turns it onto the panel
+  without presenting (EndFrameNoPresent), GrabScreen reads it
+  (SDL_RenderReadPixels), turns it back UPRIGHT (FRotate 90 / 180 / 270)
+  and writes logs/screen-YYYYMMDD-HHNNSS.png (IMG_SavePNG_RW - uSdl,
+  optional; else .ppm); "grab: ..." in the log. notes/pi-zero2w.md: the
+  grab (5a), why there is no sound (7), Wi-Fi power saving off (7a - a
+  guess, not tried). SEEN in the workspace: 480x800 turned 270 and 90,
+  both grabs upright 800x480; arm64 built. A BUILD BEFORE 0.0.23 DIES of
+  the signal (its default).
+- 0.0.23 SEEN on the Zero (15:24 - 15:29, the owner 15:32 with eight
+  grabs):
+  THE GRAB WORKS on KMS/DRM (upright 800x480; the one at 15:26:46 black
+  - the screen had just gone off); Private 61 -> 54 covers from the cache
+  in 254 ms; Ender's Shadow streamed from its index in 1.6 s; the menus,
+  Contents, Settings (Sign out shown, joined), Look and Feel (Theme only
+  in a book), Controls; the backlight off at 120 s, on by a touch. FOUND:
+  (1) no sound device - the foot said Playing and a tap's seek failed
+  ("mpv: seek: error running command" - mpv had dropped the file); (2)
+  the touch help's two spaces read as a missing word ("Tap a word  play
+  from it"); (3) the terminal had PipeWire's / JACK's / ALSA's own
+  stderr lines ("can't load config client.conf", "jack server is not
+  running") - the libraries print them themselves, not through mpv's
+  log, so they are NOT in the log file (mpv's own lines are). FileZilla
+  (SFTP, port 22) on the Pi 5 for copying (15:22).
+- 0.0.24 (15:3x): uMpv TakeNoSound (cplayer's "Could not open/initialize
+  audio device -> no sound"); UpdateReading: stopped, the word kept as
+  the place (FPlaceWord, ShowPlace), the log's "no sound output here",
+  a toast for 6 s (Toast's AMs, 1.8 s by default); the touch help with
+  colons and Library. notes/pi-zero2w.md: FileZilla, a new file's run
+  bit. SEEN in the workspace: --ao alsa (no ALSA device here) - Space
+  stopped at word 3711 with the message, the play button back; the help
+  as above; arm64 built.
 
 ## Rules of the code
 
@@ -325,8 +407,17 @@ This file keeps what a session needs that the README does not.
   name - OpenFromLibrary opens LocalCopy); (2) "Oops - doubled books"
   (The Stars My Destination from the Pi and the Mac); (3) Private read
   again every 20 s ("61 books ... 258 ms" - every /books listing set
-  FChanged). The terminal also shows an mpv warning "... not set ...
-  will break certain player behavior" (cut off - its whole line asked).
+  FChanged). Its log (the owner 10:15, 08:59 - 10:05) has Private read
+  every 20 s for the whole hour, and two mpv warnings, both expected: the
+  .m4b's "mov,...: stream 0, timescale not set" (FFmpeg's demuxer, the
+  narration played) and ao/pipewire's "The --audio-stream-silence option
+  is set. This will break certain player behavior." (mpv's own warning
+  whenever the option is on - 0.0.9's keep-alive; [play] keepalive=0
+  turns it off). FOUR TIMES in the hour a second short read (35 ms)
+  came straight after the 20 s one (09:26:17, 09:38:38, 09:59:39,
+  10:03:59): another change signal inside the same quarter second - not
+  found; with 21's re-reads gone, what is left in 21's log is real or
+  this one.
 - 0.0.21 (09:0x): the three. (1) PollScan: a Private book's LastOpen is
   the later of its name's and its LocalCopy's; IsLibCurrent matches
   either; started in Private, FLibCurrent is the one read last of it.
@@ -411,83 +502,76 @@ This file keeps what a session needs that the README does not.
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
 
-## Session handover (2026-12-09 09:1x, after fpcReader 21) - READ THIS FIRST
+## Session handover (2026-12-09 15:4x, after fpcReader 25) - READ THIS FIRST
 
-Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x) built fpcReader 01 - 09,
-Epubunum 761 and 762. Session 2 (00:36 - 00:5x, the owner: "continue")
-built 10, the HyperPixel step, before the Zero 2 W came - the owner:
-"While your progress will be used the Zero 2W doesn't arrive for about 12
-hours", then "OK good".
+Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x): fpcReader 01 - 09,
+Epubunum 761 and 762. Session 2 (00:36 - 00:5x): 10, the HyperPixel step.
+Session 3 (00:57 - 2026-12-09 15:4x, several contexts): 11 - 25 and
+Epubunum 763 - the line width, Epubunum's menus / themes / highlighting,
+the screen-sized interface, the library (Downloaded, Private), pairing
+by link.epubunum.com, one cover per book, and THE ZERO 2 W's first day
+(touch, the grab, no sound said). Each zip's own entry is above ("Seen
+on the Pi 5"); this section is where things stand.
 
 WHERE IT STANDS
-- fpcReader 0.0.10 delivered (10 on top of 09: src/fpcReader.lpr,
-  src/uSdl.pas, src/uBacklight.pas (new), README.md, CLAUDE.md), then
-  0.0.11 (11 on top of 10: src/fpcReader.lpr, src/uPage.pas,
-  src/uSdl.pas, README.md, CLAUDE.md - the line width), then 0.0.12
-  (the same files: the text simply flows to the width; no W), then
-  0.0.13 (13 on top of 12: src/fpcReader.lpr, CLAUDE.md - the build in
-  the window's caption), then 0.0.14 (14 on top of 13: src/fpcReader.lpr,
-  src/uPage.pas, src/uSdl.pas, src/uReaderTables.pas (new, generated),
-  tools/gen_tables.py (new), notes/ui-design.md (new), README.md,
-  CLAUDE.md - Epubunum's menus and themes, Highlighting), then 0.0.15
-  (15 on top of 14: src/fpcReader.lpr, src/uPage.pas, notes/ui-design.md,
-  CLAUDE.md - the menus' and foot's size from the screen, the margins
-  from the width), then 0.0.16 (16 on top of 15: src/fpcReader.lpr,
-  README.md, notes/ui-design.md, CLAUDE.md - a touch screen's text 36 px
-  at first), then 0.0.17 (17 on top of 16: src/fpcReader.lpr, README.md,
-  notes/ui-design.md, CLAUDE.md - a touch screen's menus as large as its
-  text, uipx, "..." always), then 0.0.18 (18 on top of 17:
-  src/fpcReader.lpr, src/uSdl.pas, src/uLibrary.pas (new),
-  src/uReaderTables.pas, tools/gen_tables.py, README.md,
-  notes/ui-design.md, CLAUDE.md - the library and Downloaded), then
-  0.0.19 (19 on top of 18: src/fpcReader.lpr, src/uLink.pas (new),
-  src/uLibrary.pas, src/uMpv.pas, src/uSdl.pas, build.sh, README.md,
-  notes/ui-design.md, CLAUDE.md - Private; and the owner's `git
-  submodule add https://github.com/WhisperBooks/fpcBookManager.git
-  external/fpcBookManager`), then 0.0.20 (20 on top of 19:
-  src/fpcReader.lpr, src/uLink.pas, README.md, notes/ui-design.md,
-  CLAUDE.md - pairing by link.epubunum.com), then 0.0.21 (21 on top of
-  20: src/fpcReader.lpr, src/uLibrary.pas, src/uLink.pas,
-  notes/pi-zero2w.md (new), notes/ui-design.md, README.md, CLAUDE.md -
-  one cover per book, the book read last in Private, no re-read every
-  20 s). EPUBUNUM 763 (web/link/index.php: the code first on the link
-  site's page - the owner 09:03) delivered beside it; next Epubunum zip
-  764. NEXT: 0.0.22 Public.
-  THE fpcBookManager SUBMODULE WAS NOT ON GITHUB after 0.0.19's push
-  (a fresh clone does not build): the owner's `git submodule add` asked
-  again with 20. notes/pi-zero2w.md (new, the owner 08:59: "Add
-  notes/pi-zero2w.md to next zip") - the Zero's setup from the Imager
-  (Pi OS Lite 64-bit Trixie, under "Raspberry Pi OS (other)") to the
-  first run - in zip 21. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
-  up to 0.0.10 (the owner 00:59: 0.0.9 and 0.0.10 both ran, the lines
-  in the middle half on both; "about to do 11") - nothing else reported
-  from them yet.
-- Epubunum at 762 + zip 763 (web/ only). Next Epubunum zip: 764. Epubunum's own
-  rules (its CLAUDE.md): EpubUnum-NN-topic.zip, the PACKAGE REBUILD banner
-  when lib/ changes, uVersion and "Last number used" each zip, the zip
-  before's section to archive/CLAUDE.025, pasdoc_check / project_check, no
-  unzip commands. The owner: "Any modifications to EpubEnum must not break
-  existing readers so #ifdef fpc them" and "If the speedups help Delphi
-  make a note".
-- Open: the play / pause lag over Bluetooth (asked: which control, how
-  long, HDMI too); 0.0.9's keep-alive on the owner's receiver.
+- Delivered: fpcReader 01 - 25. The latest:
+  22 (on 21: src/fpcReader.lpr, CLAUDE.md - the Zero's touches,
+  FingerAsMouse); 23 (on 22: src/fpcReader.lpr, src/uSdl.pas,
+  notes/pi-zero2w.md, README.md, CLAUDE.md - the grab, kill -USR1);
+  24 (on 23: src/fpcReader.lpr, src/uMpv.pas, notes/pi-zero2w.md,
+  notes/ui-design.md, CLAUDE.md - no sound said, the touch help's
+  colons); 25 (on 24: src/fpcReader.lpr, CLAUDE.md - this handover,
+  VERSION only in the code). Epubunum 763 (web/link/index.php - the code
+  first on the link site's page) delivered beside 21; next Epubunum zip
+  764.
+- GITHUB (looked at 15:38): main = v0.0.21 (38bc3f5); its uLink.pas and
+  uLibrary.pas are this workspace's byte for byte. THE fpcBookManager
+  SUBMODULE IS STILL NOT THERE (.gitmodules has Epubunum only): a fresh
+  clone does not build. The owner's builds work - build.sh takes
+  ../fpcBookManager beside the repository. Asked three times now (19,
+  20, 25): `git submodule add
+  https://github.com/WhisperBooks/fpcBookManager.git external/fpcBookManager`
+  - or the README says the sibling folder is needed; HIS CHOICE, ask once
+  more only if he asks why a clone fails.
+- SEEN: the Pi 5 runs 0.0.20 - 21 (link site, 61 books, both
+  BookManagers); the Zero 2 W runs 0.0.23 (24 not yet reported): KMS/DRM,
+  touch (FingerAsMouse), the backlight off / on, the grab, Private
+  joined by the link site, books streamed from the Mac and the Pi 5.
+  The owner holds the Zero at --rotate 270 ("so the cable is easy to
+  move"), copies with FileZilla (SFTP) from the Pi 5.
+- The Boox photos of 15:32 were the owner's OTHER session (Epubunum's
+  Android reader) - not fpcReader's; nothing of them belongs here.
+
+OPEN (the owner's, or waiting for a run)
+- 0.0.24 on the Zero: the no-sound stop and its message (tested here
+  with --ao alsa only).
+- SOUND ON THE ZERO: none yet - a USB adapter or Bluetooth
+  (notes/pi-zero2w.md 7); PipeWire is not installed on Lite (the client
+  library is, from libmpv's dependencies: "can't load config
+  client.conf"). Bluetooth wants pipewire + wireplumber +
+  libspa-0.2-bluetooth - NOT TRIED.
+- The Pi 5 "is gone" twice on the Zero (15:10) - Wi-Fi power saving's
+  fix in notes/pi-zero2w.md 7a is a guess, not tried.
+- The FIRST Private listing on the Zero took 77 s (61 headers over
+  2.4 GHz Wi-Fi); cached after (254 ms). If it matters: show books as
+  their headers come, or ask BookManager for titles / covers in /books.
+- The 35 ms second Private read straight after another (four times an
+  hour on the Pi 5, 0.0.20) - not found; look in 0.0.21+'s logs.
+- Bluetooth play / pause lag (the Pi 5, asked: which control, how long,
+  HDMI too); 0.0.9's keep-alive on his receiver - no answer yet.
+- The CJK font fallback (Noto CJK by TTF_GlyphIsProvided32) - found
+  02:02, not built.
+- A long document laid out whole (the Zero: 284 ms for 785 words
+  streamed - fine so far; Children's Literature's 54,620-word document
+  not tried there).
 
 NEXT
-1. The Pi 5 first, if the owner likes: 0.0.10 with --touch (the mouse as
-   a finger), M, --rotate 90 on the monitor - nothing should change
-   without them (the keyboard layout, the bar's click plays).
-2. THE ZERO 2 W + HYPERPIXEL 4 (README "The Pi Zero 2 W"): ask for the
-   log's lines - `window: ... video driver KMSDRM`, `touch: N touch
-   device(s)`, `backlight: ...` or why not, `size: ... turned N`.
-   Not known until then: whether SDL's evdev finds the Goodix touch
-   (input group), whether its touches land where drawn (else touchrotate,
-   or the overlay's touchscreen options), the backlight's sysfs name and
-   whether the udev rule takes, the GLES renderer's speed with the turned
-   canvas, a long document's layout time on the Zero (512 MB: lay out
-   near the screen first, as TEpubView does, if slow), sound (USB dongle
-   or Bluetooth through PipeWire on Lite - instructions not tried).
-3. Later: the library (a book list), BookManager / the link
-   (Epubunum's notes/Link-protocol.md; fpcBookManager is the server).
+1. Whatever the owner brings from the Zero (0.0.24's run, sound).
+2. 0.0.26 PUBLIC - the third library (Epubunum's notes/Web-libraries.md:
+   library.json, "downloadable" / "streamable", /slice by the Worker)
+   - planned since 0.0.18 ("All three, in that order").
+3. Then the Known list above (Private's NOT YETs, CJK, deflated audio
+   off the window's thread).
 - NOT: the Pi Zero W (no 32-bit build).
 
 HOW IT WAS TESTED HERE (the cloud workspace; rebuild it as needed)
@@ -523,6 +607,22 @@ HOW IT WAS TESTED HERE (the cloud workspace; rebuild it as needed)
   for a two-audio-file book (ffmpeg from `pip install imageio-ffmpeg` to
   cut the audio); a timings file of all 214,492 words for a word-level
   Moby-Dick (Python one-liner, 0.3 s a word); an <svg> cover copy.
+- Finger events without a touch screen: SDL_MOUSE_TOUCH_EVENTS=1 in the
+  environment makes SDL send a finger event for each click too (both
+  arrive - a test of FingerAsMouse's reading only; the log's "touch: the
+  first finger at ..." says where).
+- No sound device: --ao alsa (this workspace has no ALSA card) - mpv's
+  "Could not open/initialize audio device", as the Zero without a sound
+  adapter.
+- The grab: `pkill -USR1 -x fpcReader` - a PNG in build/logs/, upright.
+- The link site: the stand-in (Test aids) on 127.0.0.1:48080; a real
+  bookmanagerd from /tmp/bmdt with HOME=/tmp/bmdhome (`--server`; its
+  json's siteKey / siteUrl / claimed set by hand; it writes its pairing
+  code to /tmp/paircode - a TEST copy, never delivered). Books in
+  /tmp/lib/Books (moby-dick-mo.epub: narrated, chapter 1 only).
+- tests/run.sh NAME WxH args...: steps on stdin (xdotool commands,
+  shot, sleep, sh, term); HOME=/tmp/fh-NAME, its ini from /tmp/ini-NAME
+  copied in each run; shots /tmp/NAME-N.png, the log /tmp/NAME.log.
 - Same-result checks for lib/: SaveIndex bytes against the old lib's,
   clock values old vs new; Delphi's view of a unit = its {$ifdef FPC}
   branches taken out, nesting followed (a small Python script), diffed.

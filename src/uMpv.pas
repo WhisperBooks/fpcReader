@@ -45,6 +45,7 @@ type
     FIndexArg: Boolean;        // mpv 0.38 on: loadfile <url> <flags> <index> <options>
     FVersion: string;
     FRemote: TRemoteAudio;
+    FNoSound: Boolean;         // mpv said: no sound output (TakeNoSound)
     procedure Command(const AArgs: array of string);
     function UrlFor(AZip: TEpubZipReader; const AAudioPath: string; out AHow: string): string;
     procedure LoadFile(const AUrl, AFlags: string; AStart: Double);
@@ -79,6 +80,10 @@ type
     { Reads mpv's events and where its playlist is; True when the loaded
       file played to its end with nothing queued after it. }
     function TakeEnded: Boolean;
+    { True once after mpv said it has no sound output (no device: the Zero
+      2 W without a USB sound adapter or Bluetooth) - read with TakeEnded's
+      messages. }
+    function TakeNoSound: Boolean;
     { libmpv's version ('mpv 0.40.0'). }
     property Version: string read FVersion;
     procedure Stop;
@@ -600,8 +605,16 @@ begin
     if (Ev = nil) or (Ev^.event_id = MPV_EVENT_NONE) then
       Break;
     if (Ev^.event_id = MPV_EVENT_LOG_MESSAGE) and (Ev^.data <> nil) then
+    begin
       Log('mpv %s %s: %s', [PMpvEventLogMessage(Ev^.data)^.level, PMpvEventLogMessage(Ev^.data)^.prefix,
         TrimRight(PMpvEventLogMessage(Ev^.data)^.text)]);
+      // "Could not open/initialize audio device -> no sound." (cplayer):
+      // the file goes on silent, or ends - the reader is told
+      if (StrPas(PMpvEventLogMessage(Ev^.data)^.prefix) = 'cplayer')
+        and (Pos('audio device', StrPas(PMpvEventLogMessage(Ev^.data)^.text)) > 0)
+        and (Pos('no sound', StrPas(PMpvEventLogMessage(Ev^.data)^.text)) > 0) then
+        FNoSound := True;
+    end;
     if (Ev^.event_id = MPV_EVENT_END_FILE) and (Ev^.data <> nil)
       and (PMpvEventEndFile(Ev^.data)^.reason = MPV_END_FILE_REASON_EOF) and (Length(FQueue) < 2) then
       FEnded := True;   // nothing after it: the end (a queued file plays on)
@@ -619,6 +632,12 @@ begin
   end;
   Result := FEnded;
   FEnded := False;
+end;
+
+function TMpvPlayer.TakeNoSound: Boolean;
+begin
+  Result := FNoSound;
+  FNoSound := False;
 end;
 
 procedure TMpvPlayer.Stop;

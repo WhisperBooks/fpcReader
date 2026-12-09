@@ -75,6 +75,15 @@ or none, and use **Private**: the Pi 5's bookmanagerd streams them over
 the Wi-Fi (pair from the Zero's library: Select library > Private - by
 link.epubunum.com, or by the code bookmanagerd's admin program shows).
 
+FileZilla on the Pi 5 does the same by drag and drop (the owner 15:22):
+host `sftp://zero2w.local`, user `simon`, his password, port 22. The
+reader goes to `/home/simon/fpcReader`, books to
+`/home/simon/Documents/EpubUnum/Books`, the grabs come from
+`/home/simon/fpcReader/logs`. A NEW file sent by FileZilla may arrive
+without its "may be run" bit (scp keeps it): if `./fpcReader` says
+"Permission denied", `chmod +x ~/fpcReader/fpcReader` on the Zero, or
+right-click > File permissions > 755 in FileZilla.
+
 ## 5. The first run
 
 On the Zero (over SSH is fine - it draws on the HyperPixel, not in the
@@ -92,6 +101,17 @@ Upside down? `--rotate 270`. Once right, keep it in
 (the touches are turned with it: `touchrotate=same`). Quit: Exit in the
 library's menu (the three lines at its top left), or Ctrl+C in the SSH
 window.
+
+## 5a. A picture of the screen, without touching it
+
+From 0.0.23. With fpcReader running on the Zero, from the Pi 5:
+
+    ssh simon@zero2w.local pkill -USR1 -x fpcReader
+    scp 'simon@zero2w.local:fpcReader/logs/screen-*.png' .
+
+Each grab is a PNG of the screen the right way up (800x480), named by
+the time, in the log's folder; the log says `grab: ...`. NOT with a
+build before 0.0.23: to those the signal means "stop".
 
 ## 6. What to send back
 
@@ -112,6 +132,11 @@ length, how quickly pages turn and a long chapter opens.
 
 No audio HAT: the HyperPixel takes the GPIO. So:
 
+Without one of them the log says `ao/alsa: Playback open error`,
+`Could not open/initialize audio device -> no sound` (seen 15:12 - the
+only output is the mini HDMI's, with nothing plugged in). The book
+still opens and its words are lit as they would be read.
+
 - a **USB sound dongle** on the Zero's one USB port (ALSA - nothing to
   set up), or
 - **Bluetooth**, which on Lite wants PipeWire:
@@ -122,6 +147,19 @@ No audio HAT: the HyperPixel takes the GPIO. So:
   with the headphones' address. The Zero 2 W's Wi-Fi and Bluetooth share
   one 2.4 GHz radio: streaming a book from Private while playing over
   Bluetooth is the hardest case for it.
+
+## 7a. Wi-Fi power saving
+
+The log once said a BookManager "is gone", then found it again a moment
+later (15:10, the Pi 5 - while Private's books were being read). The
+Zero's Wi-Fi saves power by sleeping between beacons, and can miss the
+announcements BookManagers broadcast. If that keeps happening, turn its
+power saving off (NetworkManager, Trixie):
+
+    printf '[connection]\nwifi.powersave = 2\n' | sudo tee /etc/NetworkManager/conf.d/wifi-powersave-off.conf
+    sudo systemctl restart NetworkManager
+
+(More current used; NOT YET TRIED - a guess at the cause.)
 
 ## 8. Known
 

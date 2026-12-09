@@ -269,6 +269,8 @@ var
   { SDL2_image 2.0.6 on (nil before, or without SDL2_image): a JPEG
     written - a cover's thumbnail in the cache; else a BMP. }
   IMG_SaveJPG_RW: function(surface: PSDL_Surface; dst: PSDL_RWops; freedst, quality: Integer): Integer; cdecl;
+  { SDL2_image's PNG writer (nil without SDL2_image): a screen grabbed. }
+  IMG_SavePNG_RW: function(surface: PSDL_Surface; dst: PSDL_RWops; freedst: Integer): Integer; cdecl;
 
 { Loads SDL2 and SDL2_ttf (needed) and SDL2_image (if there). False with
   AError naming what is missing. }
@@ -400,6 +402,7 @@ begin
       SetProc(IMG_Init, PImgInit);
       SetProc(IMG_Load_RW, PImgLoad);
       SetProc(IMG_SaveJPG_RW, GetProcedureAddress(LibImg, 'IMG_SaveJPG_RW'));   // may be nil
+      SetProc(IMG_SavePNG_RW, GetProcedureAddress(LibImg, 'IMG_SavePNG_RW'));
     end;
   end;
   AError := '';

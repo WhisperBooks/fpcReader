@@ -202,6 +202,10 @@ deflated (rare - EPUB audio is stored; one book's copies at a time).
 
 Step by step, from the Imager to the first run: `notes/pi-zero2w.md`.
 
+A picture of any reader's screen without touching it (0.0.23): `pkill
+-USR1 -x fpcReader` on its machine - a PNG, the right way up, in its
+log's folder (`grab: ...` in the log).
+
 64-bit Raspberry Pi OS Lite (no desktop: SDL draws with its KMS/DRM
 driver). The same commands as above build it there; or the binary built on
 the Pi 5 (aarch64) copied with the book.

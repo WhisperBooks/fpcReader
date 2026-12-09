@@ -37,12 +37,12 @@ program fpcReader;
 uses
   cthreads,     // mpv calls back on its own threads: first, always
   SysUtils, Classes, Math, IniFiles,
-  uLog, uSdl, uMpv, uPage, uBacklight, uReaderTables, uLibrary, uLink, uLinkCommon, DateUtils,
+  uLog, uSdl, uMpv, uPage, uBacklight, uReaderTables, uLibrary, uLink, uLinkCommon, DateUtils, BaseUnix,
   Epub.Zip,
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.21';
+  VERSION = '0.0.25';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp, ovMenu, ovAbout, ovSelect, ovPair);
@@ -183,6 +183,9 @@ type
     FOverlay: TOverlay;
     FTocSel, FTocTop: Integer;
     FMouseDown, FDragging: Boolean;
+    // the finger followed (FingerAsMouse): one at a time, the first down
+    FFingerOn, FFingerSeen: Boolean;
+    FFingerId: Int64;
     FDownX, FDownY, FLastY: Integer;
     FSettings: TIniFile;
     FCacheDir: string;
@@ -196,6 +199,7 @@ type
     procedure DrawOpening;
     procedure BeginFrame;
     procedure EndFrame(AShot: Boolean);
+    function FingerAsMouse(var Ev: TSDL_Event): Boolean;
     procedure MapPoint(AX, AY: Integer; ATouch: Boolean; out LX, LY: Integer);
     procedure Tap(X, Y: Integer);
     procedure FooterTap(X: Integer);
@@ -272,7 +276,7 @@ type
     function CurrentClip: Integer;
     procedure UpdateReading;
     procedure Follow(ASmooth: Boolean);
-    procedure Toast(const AText: string);
+    procedure Toast(const AText: string; AMs: Integer = 1800);
     procedure SetSpeed(AValue: Double);
     procedure Resized;
     procedure KeyDown(const AKey: TSDL_KeyboardEvent);
@@ -291,6 +295,8 @@ type
     procedure DrawHelp;
     procedure Render;
     procedure SaveShot(const AFile: string);
+    procedure EndFrameNoPresent;
+    procedure GrabScreen;
     procedure SavePlace;
     function TocTitle: string;
     function CurrentWord: Integer;
@@ -707,6 +713,17 @@ begin
   if FWindow <> nil then
     SDL_DestroyWindow(FWindow);
   inherited;
+end;
+
+var
+  { kill -USR1: a grab of the screen asked for (GrabScreen, in the loop). }
+  GGrab: LongInt = 0;
+
+procedure GrabSignal(Sig: cint); cdecl;
+begin
+  // a signal handler: only the flag (the loop does the work)
+  if Sig = SIGUSR1 then
+    GGrab := 1;
 end;
 
 function TReader.ImageBytes(const APath: string): TBytes;
@@ -1247,6 +1264,7 @@ var
   C, W, I, Total, Acc: Integer;
   Key: Int64;
   Clip: TEpubClip;
+  Ended: Boolean;
 begin
   if FPlayer = nil then
     Exit;
@@ -1267,7 +1285,22 @@ begin
     FDirty := True;
     Exit;
   end;
-  if FPlayer.TakeEnded then
+  Ended := FPlayer.TakeEnded;
+  if FPlayer.TakeNoSound then
+  begin
+    // no sound output on this machine (the Zero 2 W, 0.0.22 - 23: the foot
+    // said Playing, a tap's seek failed): stopped, the word kept, said
+    if FReadingWord >= 0 then
+      FPlaceWord := FReadingWord;
+    Log('no sound output here: stopped at word %d (a USB sound adapter or Bluetooth headphones give it one)',
+      [FPlaceWord]);
+    FPlayer.Stop;
+    ShowPlace;
+    Toast('No sound output: a USB sound adapter or Bluetooth', 6000);
+    FDirty := True;
+    Exit;
+  end;
+  if Ended then
   begin
     // nothing was queued after it (or the queued file failed)
     Log('end of %s', [FPlayer.Loaded]);
@@ -1342,11 +1375,12 @@ begin
     FPage.ScrollTo(Y - FPage.Height * 0.25, ASmooth);
 end;
 
-procedure TReader.Toast(const AText: string);
+procedure TReader.Toast(const AText: string; AMs: Integer);
 begin
+  // AMs: how long it stays (1.8 s; longer for what must be read)
   Log('shown: ' + AText);
   FToast := AText;
-  FToastUntil := SDL_GetTicks() + 1800;
+  FToastUntil := SDL_GetTicks() + UInt32(AMs);
   FDirty := True;
 end;
 
@@ -1448,6 +1482,20 @@ begin
     SDL_SetRenderTarget(FRenderer, FCanvas);
 end;
 
+procedure TReader.EndFrameNoPresent;
+var
+  R: TSDL_Rect;
+begin
+  if FCanvas <> nil then
+  begin
+    SDL_SetRenderTarget(FRenderer, nil);
+    SDL_SetRenderDrawColor(FRenderer, 0, 0, 0, 255);
+    SDL_RenderClear(FRenderer);
+    R := SdlRect((FPhysW - FOutW) div 2, (FPhysH - FOutH) div 2, FOutW, FOutH);
+    SDL_RenderCopyEx(FRenderer, FCanvas, nil, @R, FRotate, nil, SDL_FLIP_NONE);
+  end;
+end;
+
 procedure TReader.EndFrame(AShot: Boolean);
 var
   R: TSDL_Rect;
@@ -1464,6 +1512,80 @@ begin
   if AShot then
     SaveShot(FShotFile);   // the screen as it is seen, turned
   SDL_RenderPresent(FRenderer);
+end;
+
+function TReader.FingerAsMouse(var Ev: TSDL_Event): Boolean;
+var
+  T: UInt32;
+  F: Int64;
+  FX, FY: Single;
+  X, Y: Integer;
+begin
+  // A screen without a desktop (KMS/DRM - the HyperPixel on the Zero 2 W)
+  // sends its touches only as SDL's finger events: SDL's evdev gives them
+  // no window, and SDL makes mouse events of a touch only with a window
+  // (the Zero 2 W, 0.0.21: "tap's doing nothing"). So the first finger
+  // down is made the mouse SDL would have made - the left button, which =
+  // SDL_TOUCH_MOUSEID, at the window's pixel - and every tap, drag, flick
+  // and wake goes the way it always went. Under a desktop the same:
+  // SDL_TOUCH_MOUSE_EVENTS is 0, so SDL never makes them too. False: a
+  // finger not followed (a second one) - left out.
+  Result := False;
+  T := Ev.type_;
+  F := Ev.tfinger.fingerId;
+  FX := Ev.tfinger.x;
+  FY := Ev.tfinger.y;
+  X := Trunc(FX * FWinW);
+  if X < 0 then
+    X := 0;
+  if X > FWinW - 1 then
+    X := FWinW - 1;
+  Y := Trunc(FY * FWinH);
+  if Y < 0 then
+    Y := 0;
+  if Y > FWinH - 1 then
+    Y := FWinH - 1;
+  if T = SDL_FINGERDOWN then
+  begin
+    if FFingerOn then
+      Exit;
+    FFingerOn := True;
+    FFingerId := F;
+    if not FFingerSeen then
+    begin
+      FFingerSeen := True;
+      Log('touch: the first finger at %.3f, %.3f of the panel - window pixel %d, %d', [FX, FY, X, Y]);
+    end;
+  end
+  else if not FFingerOn or (F <> FFingerId) then
+    Exit
+  else if T = SDL_FINGERUP then
+    FFingerOn := False;
+  FillChar(Ev, SizeOf(Ev), 0);
+  if T = SDL_FINGERMOTION then
+  begin
+    Ev.motion.type_ := SDL_MOUSEMOTION;
+    Ev.motion.which := SDL_TOUCH_MOUSEID;
+    Ev.motion.state := 1;
+    Ev.motion.x := X;
+    Ev.motion.y := Y;
+  end
+  else
+  begin
+    if T = SDL_FINGERDOWN then
+    begin
+      Ev.button.type_ := SDL_MOUSEBUTTONDOWN;
+      Ev.button.state := 1;
+    end
+    else
+      Ev.button.type_ := SDL_MOUSEBUTTONUP;
+    Ev.button.which := SDL_TOUCH_MOUSEID;
+    Ev.button.button := SDL_BUTTON_LEFT;
+    Ev.button.clicks := 1;
+    Ev.button.x := X;
+    Ev.button.y := Y;
+  end;
+  Result := True;
 end;
 
 procedure TReader.MapPoint(AX, AY: Integer; ATouch: Boolean; out LX, LY: Integer);
@@ -2326,12 +2448,12 @@ const
     'Q  quit',
     '');
   TOUCH: array[0..8] of string = (
-    'Tap a word  play from it',
-    'Drag  scroll (a flick goes on)',
-    'The button at the bottom right  play / pause',
-    'The button at the bottom left  the menu:',
+    'Tap a word: play from it',
+    'Drag: scroll (a flick goes on)',
+    'The button at the bottom right: play / pause',
+    'The button at the bottom left: the menu -',
     '   Contents, Reading (speed, text size),',
-    '   Highlighting, Settings, About, Exit',
+    '   Highlighting, Library, Settings, About, Exit',
     'Idle, the screen goes dark; a tap wakes it',
     '(the sound goes on)',
     '');
@@ -2347,9 +2469,9 @@ const
     '');
   LIBTOUCH: array[0..5] of string = (
     'The library: the books in the Books folders',
-    'Tap a cover  open the book',
-    'Drag  scroll (a flick goes on)',
-    'The bar at the top  the menu',
+    'Tap a cover: open the book',
+    'Drag: scroll (a flick goes on)',
+    'The three lines at the top left: the menu',
     'In a book, the menu''s Library comes back here',
     '');
 var
@@ -3056,6 +3178,104 @@ begin
     F.Free;
   end;
   Log('screenshot: ' + AFile);
+end;
+
+procedure TReader.GrabScreen;
+var
+  Buf, Up: TBytes;
+  W, H, X, Y, SX, SY, R: Integer;
+  Name: string;
+  Surf: PSDL_Surface;
+  Head: PSDL_SurfaceHead;
+  F: TFileStream;
+  Hdr: string;
+  Rw: PSDL_RWops;
+  Done: Boolean;
+begin
+  // kill -USR1 (GGrab): the screen as drawn, UPRIGHT (the drawing's own
+  // FOutW x FOutH, turned back from the panel), a PNG in the log's folder
+  // (else a PPM) - seen from another machine without touching the device
+  // (the owner 15:16 on the Zero: "I feel a bit scared moving the thing
+  // around ... How can I grab?")
+  Buf := nil;
+  SetLength(Buf, FPhysW * FPhysH * 3);
+  if SDL_RenderReadPixels(FRenderer, nil, SDL_PIXELFORMAT_RGB24, @Buf[0], FPhysW * 3) <> 0 then
+  begin
+    Log('grab: %s', [SDL_GetError()]);
+    Exit;
+  end;
+  R := Round(FRotate) mod 360;
+  if R < 0 then
+    Inc(R, 360);
+  if (R = 90) or (R = 270) then
+  begin
+    W := FPhysH;
+    H := FPhysW;
+  end
+  else
+  begin
+    W := FPhysW;
+    H := FPhysH;
+  end;
+  Up := nil;
+  SetLength(Up, W * H * 3);
+  for Y := 0 to H - 1 do
+    for X := 0 to W - 1 do
+    begin
+      // the drawing's (X, Y) on the panel: turned R degrees clockwise
+      case R of
+        90:
+          begin
+            SX := FPhysW - 1 - Y;
+            SY := X;
+          end;
+        180:
+          begin
+            SX := FPhysW - 1 - X;
+            SY := FPhysH - 1 - Y;
+          end;
+        270:
+          begin
+            SX := Y;
+            SY := FPhysH - 1 - X;
+          end;
+      else
+        SX := X;
+        SY := Y;
+      end;
+      Move(Buf[(SY * FPhysW + SX) * 3], Up[(Y * W + X) * 3], 3);
+    end;
+  Name := ExtractFilePath(LogPath) + FormatDateTime('"screen-"yyyymmdd-hhnnss', Now);
+  Done := False;
+  if Assigned(IMG_SavePNG_RW) then
+  begin
+    Surf := SDL_CreateRGBSurfaceWithFormat(0, W, H, 24, SDL_PIXELFORMAT_RGB24);
+    if Surf <> nil then
+    begin
+      Head := PSDL_SurfaceHead(Surf);
+      for Y := 0 to H - 1 do
+        Move(Up[Y * W * 3], PByte(Head^.pixels)[Y * Head^.pitch], W * 3);
+      Rw := SDL_RWFromFile(PAnsiChar(AnsiString(Name + '.png')), 'wb');
+      if Rw <> nil then
+        Done := IMG_SavePNG_RW(Surf, Rw, 1) = 0;
+      SDL_FreeSurface(Surf);
+      if Done then
+        Name := Name + '.png';
+    end;
+  end;
+  if not Done then
+  begin
+    Name := Name + '.ppm';
+    F := TFileStream.Create(Name, fmCreate);
+    try
+      Hdr := Format('P6'#10'%d %d'#10'255'#10, [W, H]);
+      F.WriteBuffer(Hdr[1], Length(Hdr));
+      F.WriteBuffer(Up[0], Length(Up));
+    finally
+      F.Free;
+    end;
+  end;
+  Log('grab: %s (%dx%d)', [Name, W, H]);
 end;
 
 { ---- a book entered and left; the library (Epubunum's ui-design 1, 3) ---- }
@@ -4654,6 +4874,11 @@ begin
     Log(Err + ' - the book is shown without its sound');
 
   SDL_SetHint('SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR', '0');
+  // touches are taken as SDL's finger events everywhere (FingerAsMouse):
+  // SDL makes no mouse events of them, so none are taken twice
+  SDL_SetHint('SDL_TOUCH_MOUSE_EVENTS', '0');
+  // kill -USR1 <pid> (pkill -USR1 -x fpcReader): the screen grabbed
+  fpSignal(SIGUSR1, SignalHandler(@GrabSignal));
   if SDL_Init(SDL_INIT_VIDEO or SDL_INIT_EVENTS) <> 0 then
   begin
     Log('SDL_Init: %s', [SDL_GetError()]);
@@ -4828,6 +5053,8 @@ begin
       FDirty := True;
     if FShotFile <> '' then
       FDirty := True;   // the test aid's clock is looked at as it draws
+    if GGrab <> 0 then
+      FDirty := True;   // kill -USR1: drawn, then grabbed
     if FDirty then
     begin
       BeginFrame;
@@ -4839,7 +5066,16 @@ begin
       else
         Render;
       Shot := (FShotFile <> '') and ((SDL_GetTicks() - FStartTicks) / 1000 >= FShotAfter);
-      EndFrame(Shot);
+      if InterlockedExchange(GGrab, 0) <> 0 then
+      begin
+        // the drawing turned onto the panel as EndFrame does, read before
+        // it is shown
+        EndFrameNoPresent;
+        GrabScreen;
+        SDL_RenderPresent(FRenderer);
+      end
+      else
+        EndFrame(Shot);
       if Shot then
         FQuit := True;
       // what the drawing asked for: another frame (covers still to load,
@@ -4856,6 +5092,10 @@ begin
       Timeout := 250;
     if SDL_WaitEventTimeout(Ev, Timeout) <> 0 then
       repeat
+        // a finger: made the mouse SDL makes of it under a desktop
+        if ((Ev.type_ = SDL_FINGERDOWN) or (Ev.type_ = SDL_FINGERMOTION) or (Ev.type_ = SDL_FINGERUP))
+          and not FingerAsMouse(Ev) then
+          Continue;
         // the screen put out: the first press only wakes it (a headset's
         // media keys work in the dark and leave it dark)
         if FDark then
