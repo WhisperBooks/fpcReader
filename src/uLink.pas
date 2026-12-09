@@ -677,7 +677,7 @@ end;
 
 procedure TLink.Tend(S: TLinkServer);
 var
-  Ticketing: Boolean;
+  Ticketing, Same: Boolean;
   Note: string;
   Status, I: Integer;
   Body: TBytes;
@@ -803,13 +803,26 @@ begin
     end;
   WasReachable := S.Reachable;
   EnterCriticalSection(S.Lock);
+  // the library is read again only when something changed: the same list
+  // every 20 s read Private again each time (0.0.20 on the Pi 5)
+  Same := WasReachable and (S.Note = '') and (Length(S.Books) = Length(Books));
+  if Same then
+    for I := 0 to High(Books) do
+      if (S.Books[I].Path <> Books[I].Path) or (S.Books[I].Name <> Books[I].Name)
+        or (S.Books[I].Size <> Books[I].Size) or (S.Books[I].Modified <> Books[I].Modified)
+        or (S.Books[I].Downloadable <> Books[I].Downloadable) then
+      begin
+        Same := False;
+        Break;
+      end;
   S.Books := Books;
   S.Reachable := True;
   S.Note := '';
   LeaveCriticalSection(S.Lock);
   if not WasReachable then
     Say(Format('%s: %d books', [S.Shown, Length(Books)]));
-  InterlockedExchange(FChanged, 1);
+  if not Same then
+    InterlockedExchange(FChanged, 1);
 end;
 
 procedure TLink.Execute;

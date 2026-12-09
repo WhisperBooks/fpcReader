@@ -316,13 +316,39 @@ This file keeps what a session needs that the README does not.
   and 800x480 touch; arm64 built. NOT against link.epubunum.com itself
   (no install made there - the owner's account) and NOT on the Pi.
 
+- 0.0.20 SEEN on the Pi 5 (09:01 - 09:07, screenshots over VNC): JOINED
+  link.epubunum.com and paired by its ticket with the Pi's bookmanagerd
+  ("...ticket of the link site", "...proved our pairing") and the Mac's
+  BookManager - Private 61 books; Children of the Fleet opened from its
+  file on the Pi ("Downloaded"), played, closed. FOUND: (1) the book just
+  closed neither first nor larger in Private ([recent] has the FILE's
+  name - OpenFromLibrary opens LocalCopy); (2) "Oops - doubled books"
+  (The Stars My Destination from the Pi and the Mac); (3) Private read
+  again every 20 s ("61 books ... 258 ms" - every /books listing set
+  FChanged). The terminal also shows an mpv warning "... not set ...
+  will break certain player behavior" (cut off - its whole line asked).
+- 0.0.21 (09:0x): the three. (1) PollScan: a Private book's LastOpen is
+  the later of its name's and its LocalCopy's; IsLibCurrent matches
+  either; started in Private, FLibCurrent is the one read last of it.
+  (2) DropEditions after every scan (both libraries): uLibrary's
+  EditionKeyOf (Epubunum's EditionKey / AuthorKeyOf / AuthorSortOf /
+  TitleSortOf, ported - KEEP IN STEP; no title or author: 'id:' +
+  dc:identifier + title), the best copy kept (Epubunum's EditionBetter:
+  readable now, then here, then read last), the group's latest LastOpen
+  on it, the title's count of covers; the log: "N copies of a book shown
+  once". (3) uLink Tend: FChanged only when a server's list differs.
+  notes/pi-zero2w.md (the owner 08:59) goes in this zip. SEEN in the
+  workspace: three Moby-Dicks one cover, 9 books, the book read last
+  first and 2 x 2; no re-read in 50 s.
+
 ## Known, to do
 
 - PRIVATE - NOT YET: the QR code of the link site's url (6b "where
   possible"), the account's other installs (status.php's list), a server of the reader's
   own (Epubunum's usual way: the reader shows the code), Cached copies,
-  Download book, offers, one cover per book across servers / editions /
-  Downloaded (rule 3, 6a), Show unavailable books, the pairings' End
+  Download book, offers, a Private book that is a Downloaded file here
+  by identity shown once across the two libraries (rule 3), Show
+  unavailable books, the pairings' End
   (Forget is in uLink, no row for it).
 - PRIVATE (0.0.19) - THE OWNER 2026-12-09 01:55: "Important note -
   fpcManager's server may be running on the same Pi" (the Pi 5 runs
@@ -385,7 +411,7 @@ This file keeps what a session needs that the README does not.
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
 
-## Session handover (2026-12-09 08:5x, after fpcReader 20) - READ THIS FIRST
+## Session handover (2026-12-09 09:1x, after fpcReader 21) - READ THIS FIRST
 
 Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x) built fpcReader 01 - 09,
 Epubunum 761 and 762. Session 2 (00:36 - 00:5x, the owner: "continue")
@@ -420,14 +446,23 @@ WHERE IT STANDS
   submodule add https://github.com/WhisperBooks/fpcBookManager.git
   external/fpcBookManager`), then 0.0.20 (20 on top of 19:
   src/fpcReader.lpr, src/uLink.pas, README.md, notes/ui-design.md,
-  CLAUDE.md - pairing by link.epubunum.com). NEXT: 0.0.21 Public.
+  CLAUDE.md - pairing by link.epubunum.com), then 0.0.21 (21 on top of
+  20: src/fpcReader.lpr, src/uLibrary.pas, src/uLink.pas,
+  notes/pi-zero2w.md (new), notes/ui-design.md, README.md, CLAUDE.md -
+  one cover per book, the book read last in Private, no re-read every
+  20 s). EPUBUNUM 763 (web/link/index.php: the code first on the link
+  site's page - the owner 09:03) delivered beside it; next Epubunum zip
+  764. NEXT: 0.0.22 Public.
   THE fpcBookManager SUBMODULE WAS NOT ON GITHUB after 0.0.19's push
   (a fresh clone does not build): the owner's `git submodule add` asked
-  again with 20. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
+  again with 20. notes/pi-zero2w.md (new, the owner 08:59: "Add
+  notes/pi-zero2w.md to next zip") - the Zero's setup from the Imager
+  (Pi OS Lite 64-bit Trixie, under "Raspberry Pi OS (other)") to the
+  first run - in zip 21. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
   up to 0.0.10 (the owner 00:59: 0.0.9 and 0.0.10 both ran, the lines
   in the middle half on both; "about to do 11") - nothing else reported
   from them yet.
-- Epubunum at 762 (unchanged). Next Epubunum zip: 763. Epubunum's own
+- Epubunum at 762 + zip 763 (web/ only). Next Epubunum zip: 764. Epubunum's own
   rules (its CLAUDE.md): EpubUnum-NN-topic.zip, the PACKAGE REBUILD banner
   when lib/ changes, uVersion and "Last number used" each zip, the zip
   before's section to archive/CLAUDE.025, pasdoc_check / project_check, no

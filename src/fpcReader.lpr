@@ -42,7 +42,7 @@ uses
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.20';
+  VERSION = '0.0.21';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp, ovMenu, ovAbout, ovSelect, ovPair);
@@ -280,6 +280,8 @@ type
     procedure PageDown(ADir: Integer);
     procedure DrawText(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AMaxW: Integer = 0;
       ARight: Boolean = False);
+    function IsLibCurrent(const B: TLibBook): Boolean;
+    procedure DropEditions;
     function DrawWrapped(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AWidth, AMaxLines,
       ALineH: Integer): Integer;
     function UiWidth(const S: string; APx, AKind: Integer): Integer;
@@ -1862,6 +1864,104 @@ begin
   FDirty := True;
 end;
 
+procedure TReader.DropEditions;
+var
+  Keys: TStringList;
+  Keep: array of Boolean;
+  I, J, K, Dropped: Integer;
+  Key: string;
+
+  function CanRead(const B: TLibBook): Boolean;
+  begin
+    Result := (B.Failed = '') and ((not B.Remote) or B.Available or (B.LocalCopy <> ''));
+  end;
+
+  function Here(const B: TLibBook): Boolean;
+  begin
+    Result := (not B.Remote) or (B.LocalCopy <> '');
+  end;
+
+  function Better(const A, B: TLibBook): Boolean;
+  begin
+    // Epubunum's EditionBetter: one that can be read now, then one on
+    // this machine, then the one read last (its place is the one wanted)
+    if CanRead(A) <> CanRead(B) then
+      Exit(CanRead(A));
+    if Here(A) <> Here(B) then
+      Exit(Here(A));
+    Result := A.LastOpen > B.LastOpen;
+  end;
+
+begin
+  // one cover per book (Epubunum ui-design-1 6a): the same book on two
+  // BookManagers, or two editions of it, shown once - the best copy; the
+  // title's count is of covers (the owner 09:05 on 0.0.20: "Oops -
+  // doubled books")
+  Keep := nil;
+  SetLength(Keep, Length(FLib));
+  Keys := TStringList.Create;
+  try
+    Keys.Sorted := True;
+    Keys.CaseSensitive := True;
+    Dropped := 0;
+    for I := 0 to High(FLib) do
+    begin
+      Keep[I] := True;
+      Key := EditionKeyOf(FLib[I]);
+      if Key = '' then
+        Continue;
+      if not Keys.Find(Key, K) then
+      begin
+        Keys.AddObject(Key, TObject(PtrInt(I)));
+        Continue;
+      end;
+      J := Integer(PtrInt(Keys.Objects[K]));
+      // the book read last is that book, whichever copy is shown
+      if FLib[I].LastOpen > FLib[J].LastOpen then
+        FLib[J].LastOpen := FLib[I].LastOpen
+      else
+        FLib[I].LastOpen := FLib[J].LastOpen;
+      if Better(FLib[I], FLib[J]) then
+      begin
+        Keep[J] := False;
+        Keys.Objects[K] := TObject(PtrInt(I));
+        if IsLibCurrent(FLib[J]) then
+          FLibCurrent := FLib[I].FileName;
+      end
+      else
+      begin
+        Keep[I] := False;
+        if IsLibCurrent(FLib[I]) then
+          FLibCurrent := FLib[J].FileName;
+      end;
+      Inc(Dropped);
+    end;
+  finally
+    Keys.Free;
+  end;
+  if Dropped = 0 then
+    Exit;
+  J := 0;
+  for I := 0 to High(FLib) do
+    if Keep[I] then
+    begin
+      if J <> I then
+        FLib[J] := FLib[I];
+      Inc(J);
+    end
+    else if FLib[I].Tex <> nil then
+      SDL_DestroyTexture(FLib[I].Tex);
+  SetLength(FLib, J);
+  Log('library: %d cop%s of a book shown once (one cover per book)', [Dropped, BoolToStr(Dropped = 1, 'y', 'ies')]);
+end;
+
+function TReader.IsLibCurrent(const B: TLibBook): Boolean;
+begin
+  // the book read last: by its name, or by its file here (a Private book
+  // read from this machine is opened, and kept, by the file's name)
+  Result := (FLibCurrent <> '') and ((B.FileName = FLibCurrent) or ((B.LocalCopy <> '') and (B.LocalCopy = FLibCurrent)));
+end;
+
 function TReader.DrawWrapped(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AWidth, AMaxLines,
   ALineH: Integer): Integer;
 var
@@ -3143,7 +3243,7 @@ end;
 
 procedure TReader.PollScan;
 var
-  I: Integer;
+  I, J: Integer;
   Want: string;
 begin
   // the scan finished: its books, in their order, the right one chosen
@@ -3165,7 +3265,25 @@ begin
        FLibFolders.DelimitedText]);
   FreeAndNil(FLibScan);
   for I := 0 to High(FLib) do
+  begin
     FLib[I].LastOpen := FSettings.ReadInteger('recent', FLib[I].FileName, 0);
+    // a Private book read from its file here is kept in [recent] by the
+    // file's name (OpenFromLibrary): the later of the two (0.0.20 on the
+    // Pi 5: the book just closed was neither first nor larger)
+    if (FLib[I].LocalCopy <> '') and (FSettings.ReadInteger('recent', FLib[I].LocalCopy, 0) > FLib[I].LastOpen) then
+      FLib[I].LastOpen := FSettings.ReadInteger('recent', FLib[I].LocalCopy, 0);
+  end;
+  DropEditions;
+  // started in Private: the current book is the one read last of it
+  if FLibCurrent = '' then
+  begin
+    J := -1;
+    for I := 0 to High(FLib) do
+      if (FLib[I].LastOpen > 0) and ((J < 0) or (FLib[I].LastOpen > FLib[J].LastOpen)) then
+        J := I;
+    if J >= 0 then
+      FLibCurrent := FLib[J].FileName;
+  end;
   SortLibrary;
   FLibSel := 0;
   for I := 0 to High(FLib) do
@@ -3241,7 +3359,7 @@ begin
   // the book read last, larger, first (3.3) - in every order
   if FLibBig then
     for I := 1 to High(FLib) do
-      if FLib[I].FileName = FLibCurrent then
+      if IsLibCurrent(FLib[I]) then
       begin
         T := FLib[I];
         for J := I downto 1 do
@@ -3283,7 +3401,7 @@ begin
   if CellW < 8 then
     CellW := 8;
   CellH := CellW * 3 div 2;
-  Big := FLibBig and (Length(FLib) > 1) and (FLib[0].FileName = FLibCurrent);
+  Big := FLibBig and (Length(FLib) > 1) and IsLibCurrent(FLib[0]);
   SetLength(FLibRects, Length(FLib));
   Used := nil;
   SetLength(Used, 2 * Cols);

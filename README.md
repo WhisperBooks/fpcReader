@@ -117,7 +117,10 @@ keypad) - paired, its books are Private's. A book is
 read from the server in pieces and its narration played from it (nothing
 copied); a book whose file is on this machine (bookmanagerd on the same
 Pi) is read from the file, labelled "Downloaded"; a server not heard for
-a few seconds leaves its books faint, "Unavailable". The link is link 2:
+a few seconds leaves its books faint, "Unavailable". A book that several
+BookManagers have (or another edition of it - the same title by the same
+author) is one cover: the copy on this machine when there is one, else
+one that can be read now. The link is link 2:
 the server proves the pairing before anything is sent, every call is
 signed, the token never travels; a server of link 1 "needs updating".
 The pairings are kept in the ini's `[linktokens]`, the link site's key
@@ -196,6 +199,8 @@ words), and copies of audio that a book keeps
 deflated (rare - EPUB audio is stored; one book's copies at a time).
 
 ## The Pi Zero 2 W with the HyperPixel 4 (not yet tried)
+
+Step by step, from the Imager to the first run: `notes/pi-zero2w.md`.
 
 64-bit Raspberry Pi OS Lite (no desktop: SDL draws with its KMS/DRM
 driver). The same commands as above build it there; or the binary built on

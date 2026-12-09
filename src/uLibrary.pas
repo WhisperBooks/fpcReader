@@ -59,6 +59,16 @@ type
 { The name of a file with only letters, digits, '-', '_' and '.'. }
 function SafeName(const S: string): string;
 { A book file's key: its name, size and time (the cache's, the places'). }
+{ One cover per book (Epubunum ui-design-1 6a, "across editions too"):
+  the key two copies of one book share - the title cut at ':', ' (' or
+  ' [', without case or a leading The / A / An, then '|' and the first
+  author surname first; a book without a title or an author: its
+  dc:identifier and title (the same file on two BookManagers), else ''
+  (never taken for another). Epubunum's EditionKey / AuthorKeyOf /
+  AuthorSortOf / TitleSortOf (demos/EpubReader uMain, uReaderUtil) -
+  KEEP IN STEP. }
+function EditionKeyOf(const B: TLibBook): string;
+
 function BookKeyOf(const AFile: string): string;
 { The Books folder: ~/Documents/EpubUnum/Books. }
 function DefaultBooksFolder: string;
@@ -92,6 +102,104 @@ begin
     Result := SR.Size;
     FindClose(SR);
   end;
+end;
+
+{ One cover per book (Epubunum ui-design-1 6a, "across editions too"):
+  the key two copies of one book share - the title cut at ':', ' (' or
+  ' [', without case or a leading The / A / An, then '|' and the first
+  author surname first; a book without a title or an author: its
+  dc:identifier and title (the same file on two BookManagers), else ''
+  (never taken for another). Epubunum's EditionKey / AuthorKeyOf /
+  AuthorSortOf / TitleSortOf (demos/EpubReader uMain, uReaderUtil) -
+  KEEP IN STEP. }
+function IsNameParticle(const AWord: string): Boolean;
+const
+  PARTICLES: array[0..15] of string = ('le', 'la', 'de', 'du', 'da', 'di', 'del', 'della', 'des', 'van',
+    'von', 'der', 'den', 'ten', 'ter', 'st.');
+var
+  K: Integer;
+begin
+  for K := Low(PARTICLES) to High(PARTICLES) do
+    if SameText(AWord, PARTICLES[K]) then
+      Exit(True);
+  Result := False;
+end;
+
+function AuthorSortOf(const AName: string): string;
+var
+  Words: TStringArray;
+  Last, Rest, Tail: string;
+  N, I: Integer;
+begin
+  // 'Ursula K. Le Guin' -> 'Le Guin, Ursula K.' (Epubunum's AuthorSortOf)
+  Result := TrimRight(Trim(AName));
+  while (Result <> '') and (Result[Length(Result)] in [';', ' ']) do
+    SetLength(Result, Length(Result) - 1);
+  if (Result = '') or (Pos(',', Result) > 0) then
+    Exit;
+  Words := Result.Split([' '], TStringSplitOptions.ExcludeEmpty);
+  N := Length(Words);
+  if N < 2 then
+    Exit;
+  Last := Words[N - 1];
+  Tail := UpperCase(Last);
+  while (Tail <> '') and (Tail[Length(Tail)] in ['.', ',']) do
+    SetLength(Tail, Length(Tail) - 1);
+  if (N > 2) and ((Tail = 'JR') or (Tail = 'SR') or (Tail = 'II') or (Tail = 'III') or (Tail = 'IV')) then
+  begin
+    Dec(N);
+    Last := Words[N - 1] + ' ' + Last;
+  end;
+  if (N > 2) and IsNameParticle(Words[N - 2]) then
+  begin
+    Dec(N);
+    Last := Words[N - 1] + ' ' + Last;
+  end;
+  Rest := '';
+  for I := 0 to N - 2 do
+    if Rest = '' then
+      Rest := Words[I]
+    else
+      Rest := Rest + ' ' + Words[I];
+  Result := Last + ', ' + Rest;
+end;
+
+function TitleSortOf(const ATitle: string): string;
+begin
+  Result := LowerCase(Trim(ATitle));
+  if Copy(Result, 1, 4) = 'the ' then
+    Result := Copy(Result, 5, MaxInt)
+  else if Copy(Result, 1, 3) = 'an ' then
+    Result := Copy(Result, 4, MaxInt)
+  else if Copy(Result, 1, 2) = 'a ' then
+    Result := Copy(Result, 3, MaxInt);
+end;
+
+function EditionKeyOf(const B: TLibBook): string;
+const
+  MARKS: array[0..2] of string = (':', ' (', ' [');
+var
+  Title, Author: string;
+  K, P: Integer;
+begin
+  Title := Trim(B.Title);
+  for K := Low(MARKS) to High(MARKS) do
+  begin
+    P := Pos(MARKS[K], Title);
+    if P > 1 then
+      Title := Trim(Copy(Title, 1, P - 1));
+  end;
+  // the first author, surname first (B.Author is the first creator only);
+  // none: the file-as kept
+  if Trim(B.Author) <> '' then
+    Author := AuthorSortOf(B.Author)
+  else
+    Author := AuthorSortOf(B.AuthorSort);
+  if (Title <> '') and (Author <> '') then
+    Exit(TitleSortOf(Title) + '|' + LowerCase(Author));
+  if (Trim(B.Identifier) <> '') and (Trim(B.Title) <> '') then
+    Exit('id:' + Trim(B.Identifier) + '|' + LowerCase(Trim(B.Title)));
+  Result := '';
 end;
 
 function BookKeyOf(const AFile: string): string;

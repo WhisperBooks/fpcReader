@@ -75,7 +75,15 @@ the same Pi: the owner 01:55), Public. Cached with Private.
   (Show unavailable books NOT YET). **7** (one shelf) - SAME.
 - **Rule 3 across libraries** (a Private book that is a Downloaded file
   here by its identity, labelled so) - NOT YET but for the same machine's
-  files; one cover per book across servers and editions (6a) NOT YET.
+  files. **One cover per book across servers and editions** (6a) - SAME
+  (0.0.21, the owner 09:05 on 0.0.20: "Oops - doubled books" - The Stars
+  My Destination from the Pi and from the Mac): the same key as the
+  Delphi reader's EditionKey (the title cut at ':', ' (' or ' [', no
+  leading The / A / An, and the first author surname first; without
+  either: the dc:identifier and title), the best copy shown (one that can
+  be read now, then one on this machine, then the one read last), the
+  count of covers. The book read last (3.3) is also the one whose file
+  here was opened.
 
 ## 2. What a reader checks before it shows a book - NOT YET
 
@@ -347,11 +355,13 @@ it, a headset's keys work in the dark. README "The Pi Zero 2 W".
 
 ## 7. Where each reader stands
 
-fpcReader 0.0.20 (2026-12-09): the menus and the themes of revisions 30
+fpcReader 0.0.21 (2026-12-09): the menus and the themes of revisions 30
 and 4; Highlighting - SEEN on the Pi 5 (0.0.14, 01:29: the Reading
 submenu, the sentence lit); the library with Downloaded (0.0.18) and
 Private (0.0.19: pairing by a code typed here, link 2, streaming; 0.0.20:
-by the link site's account first, Sign out) - not yet seen on a Pi.
+by the link site's account first, Sign out - SEEN on the Pi 5 at 09:01
+with link.epubunum.com and both BookManagers, 61 books; 0.0.21: one
+cover per book).
 OWED, in Epubunum's order: the library (1, 3, 4), the checks (2),
 pairing (5), Reading modes (6b), System / User-Defined themes and Modify
 Theme Colours (3b2), the foot (3c0, OPEN), the keyboard table (3c,
