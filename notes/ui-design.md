@@ -211,7 +211,7 @@ Kept in `~/.config/fpcreader/fpcreader.ini`:
 "No books here yet." and where Downloaded looks, and how to add a folder.
 NOT YET: Epubunum's own words and Public's offer (with Public).
 
-## 5. Pairing with BookManager - IN PART (0.0.19)
+## 5. Pairing with BookManager - IN PART (0.0.19, the link site 0.0.20)
 
 - **Link 2 only** - SAME (Link-protocol 12, 12d): /info proves the
   pairing (the address connected to signed) before anything is sent;
@@ -226,11 +226,29 @@ NOT YET: Epubunum's own words and Public's offer (with Public).
   keypad on a touch screen. The token kept under the server's id
   (`[linktokens]`). Epubunum's way - the reader shows the code, typed
   into BookManager - needs a server of the reader's own: NOT YET.
-- **The link site** (6b, code-only, tickets - 12c) - NOT YET: the
-  owner's account pairing (the way his readers pair with the Pi now).
-- **The panel**: "Get books from BookManager" - the servers heard, each
-  with how it stands (this machine, paired - N books, needs updating,
-  not paired). Shown by its nick, else its name (section 2) - SAME.
+- **The link site** (6b, code-only, tickets - 12c) - SAME (0.0.20, the
+  owner 08:37: "The pairing should be via link.epubunum.com"): the
+  site's code FIRST, the 6-digit code second (6b, DECIDED). The panel's
+  first row "Join with link.epubunum.com" (while no account has the
+  reader): registered once (`register.php`, app `fpcReader`, no label -
+  never the machine's name), a code `ABCD-EFGH` shown large with the
+  site's address, typed there by the owner signed in; `status.php` asked
+  every `interval` seconds until claimed (or the code runs out). Joined:
+  every BookManager heard whose /info says `"ticket":true` is paired by
+  itself - `ticket.php` (ticket and secret), `POST /pair/ticket` with a
+  nonce, the PROOF checked against `LinkTicketToken(secret, server,
+  reader)` (a token in the answer is refused: a server of before);
+  404 "takes no tickets", 403, 429 shown on the server's row with "or
+  choose: its code"; a server tried at most once in 5 minutes. **Sign
+  out of the link site** (Settings, `omit_off` - only while joined):
+  `release.php`, and the pairings made by ticket forgotten (those by a
+  code stay). NOT YET: the QR code of the site's url (6b "where
+  possible"), the site's list of the account's other installs.
+- **The panel**: "Get books from BookManager" - the link site's row
+  first while not joined, then the servers heard, each with how it
+  stands (this machine, paired [by your account] - N books, needs
+  updating, not paired, pairing by your account...). Shown by its nick,
+  else its name (section 2) - SAME.
 
 ## 6. The menus - SAME (0.0.14), but for what is noted
 
@@ -329,11 +347,11 @@ it, a headset's keys work in the dark. README "The Pi Zero 2 W".
 
 ## 7. Where each reader stands
 
-fpcReader 0.0.19 (2026-12-09): the menus and the themes of revisions 30
+fpcReader 0.0.20 (2026-12-09): the menus and the themes of revisions 30
 and 4; Highlighting - SEEN on the Pi 5 (0.0.14, 01:29: the Reading
 submenu, the sentence lit); the library with Downloaded (0.0.18) and
-Private (0.0.19: pairing by a code typed here, link 2, streaming) - not
-yet seen on a Pi.
+Private (0.0.19: pairing by a code typed here, link 2, streaming; 0.0.20:
+by the link site's account first, Sign out) - not yet seen on a Pi.
 OWED, in Epubunum's order: the library (1, 3, 4), the checks (2),
 pairing (5), Reading modes (6b), System / User-Defined themes and Modify
 Theme Colours (3b2), the foot (3c0, OPEN), the keyboard table (3c,

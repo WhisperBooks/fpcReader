@@ -42,7 +42,7 @@ uses
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.19';
+  VERSION = '0.0.20';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp, ovMenu, ovAbout, ovSelect, ovPair);
@@ -154,6 +154,12 @@ type
     FPairId, FPairShown: string;          // asked for a code ('' = the list)
     FPairCode, FPairMsg: string;
     FLinkHead: TLinkBookStream;           // a streamed book's audio headers are read through it
+    // the link site (link.epubunum.com - Link-protocol 6b): the key (a
+    // secret), whether an account has this reader, joining now
+    FSiteKey: string;
+    FSiteClaimed: Boolean;
+    FJoin: TSiteJoin;
+    FPairJoin: Boolean;                   // the panel shows the site's code
     FTocRowY0, FTocRowH, FTocRows, FTocDragAcc: Integer;
     FTocWidest, FTocWidestPx: Integer;    // the contents' widest entry, at that text size
     FBacklight: TBacklight;
@@ -244,6 +250,10 @@ type
     procedure PairChoose(AIdx: Integer);
     procedure PairDigit(ADigit: Integer);
     procedure PairConfirm;
+    procedure StartJoin;
+    procedure PollJoin;
+    procedure SignOutSite;
+    function JoinRow: Boolean;
     function RemoteAudio(AEntryOffset, AEntrySize: Int64; const AAudioPath: string; out AUrl: string): Boolean;
     procedure DrawIcon(AKind: Integer; X, Y, ASize: Integer; AColor: Cardinal);
     function Playing: Boolean;
@@ -270,6 +280,8 @@ type
     procedure PageDown(ADir: Integer);
     procedure DrawText(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AMaxW: Integer = 0;
       ARight: Boolean = False);
+    function DrawWrapped(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AWidth, AMaxLines,
+      ALineH: Integer): Integer;
     function UiWidth(const S: string; APx, AKind: Integer): Integer;
     function BoxWidth(AContent: Integer): Integer;
     procedure DrawFooter;
@@ -624,6 +636,12 @@ begin
   if not LinkIsId(FReaderId) then
     FReaderId := NewLinkId;
   FSettings.WriteString('link', 'id', FReaderId);
+  FSiteKey := FSettings.ReadString('site', 'key', '');
+  // another link site: for testing only (not written back)
+  LinkSiteUrl := Trim(FSettings.ReadString('site', 'url', ''));
+  if LinkSiteUrl <> '' then
+    Log('link site: %s - FOR TESTING ([site] url in the ini)', [LinkSiteUrl]);
+  FSiteClaimed := FSettings.ReadBool('site', 'claimed', False) and (FSiteKey <> '');
   FReaderName := MachineName;
   if FReaderName = '' then
     FReaderName := 'fpcReader'
@@ -662,6 +680,12 @@ begin
   FreeAndNil(FLayout);
   FreeAndNil(FBook);
   FreeAndNil(FLinkHead);
+  if FJoin <> nil then
+  begin
+    FJoin.Terminate;
+    FJoin.WaitFor;
+    FreeAndNil(FJoin);
+  end;
   FreeAndNil(GLink);   // after the book: its stream calls the link's servers
   FreeAndNil(FFonts);
   FLastClipOfAudio.Free;
@@ -1838,6 +1862,46 @@ begin
   FDirty := True;
 end;
 
+function TReader.DrawWrapped(const S: string; X, Y, APx, AKind: Integer; AColor: Cardinal; AWidth, AMaxLines,
+  ALineH: Integer): Integer;
+var
+  Words: TStringArray;
+  Line, Try_: string;
+  I, N: Integer;
+begin
+  // S broken at spaces into lines of AWidth at most (the last cut with
+  // "..." past AMaxLines); the lines drawn
+  Result := 0;
+  Words := S.Split([' ']);
+  Line := '';
+  N := 0;
+  I := 0;
+  while I <= High(Words) do
+  begin
+    if Line = '' then
+      Try_ := Words[I]
+    else
+      Try_ := Line + ' ' + Words[I];
+    if (Line <> '') and (UiWidth(Try_, APx, AKind) > AWidth) and (N < AMaxLines - 1) then
+    begin
+      DrawText(Line, X, Y + N * ALineH, APx, AKind, AColor, AWidth);
+      Inc(N);
+      Line := '';
+    end
+    else
+    begin
+      Line := Try_;
+      Inc(I);
+    end;
+  end;
+  if Line <> '' then
+  begin
+    DrawText(Line, X, Y + N * ALineH, APx, AKind, AColor, AWidth);
+    Inc(N);
+  end;
+  Result := N;
+end;
+
 function TReader.UiWidth(const S: string; APx, AKind: Integer): Integer;
 var
   W, H: Integer;
@@ -2321,6 +2385,8 @@ begin
       Result := FInLibrary and (FLibSel >= 0) and (FLibSel <= High(FLib)) and (FLib[FLibSel].Failed = '');
     mrLink:
       Result := GLink <> nil;   // Select library: Downloaded, Private
+    mrSignOut:
+      Result := FSiteClaimed;   // omit_off: only when an account has this reader
   else
     // a submenu: when it has a row; any other row: not in this reader yet
     if SubIndex(ARow) >= 0 then
@@ -2461,6 +2527,11 @@ begin
           OpenFromLibrary;
         end;
       mrLibrary: ShowLibrary;
+      mrSignOut:
+        begin
+          CloseMenus;
+          SignOutSite;
+        end;
       mrLink:
         begin
           FSelSel := Ord(FLibKind);
@@ -3767,13 +3838,124 @@ begin
   FPairCode := '';
   FPairMsg := '';
   FPairSel := 0;
+  FPairJoin := FJoin <> nil;   // joining still: its code
   FDirty := True;
+end;
+
+function TReader.JoinRow: Boolean;
+begin
+  // the first way in (Link-protocol 6b, DECIDED): the link site's code,
+  // offered first while no account has this reader
+  Result := not FSiteClaimed;
+end;
+
+procedure TReader.StartJoin;
+begin
+  FPairJoin := True;
+  FPairMsg := '';
+  if FJoin <> nil then
+    Exit;   // asked already: its code is shown
+  Log('link site: joining - a code asked for');
+  FJoin := TSiteJoin.Create(FReaderId, '', FSiteKey);
+end;
+
+procedure TReader.PollJoin;
+var
+  K, E: string;
+  Claimed, Done: Boolean;
+begin
+  // the joining thread: its key kept as soon as it has one (a secret: not
+  // logged), the account's answer taken
+  EnterCriticalSection(FJoin.Lock);
+  K := FJoin.Key;
+  E := FJoin.Error;
+  Claimed := FJoin.Claimed;
+  Done := FJoin.Finished;
+  LeaveCriticalSection(FJoin.Lock);
+  if (K <> '') and (K <> FSiteKey) then
+  begin
+    FSiteKey := K;
+    FSettings.WriteString('site', 'key', K);
+    Log('link site: this reader is known to it now (its key kept)');
+  end;
+  if FOverlay = ovPair then
+    FRedraw := True;
+  if not Done then
+    Exit;
+  FJoin.WaitFor;
+  FreeAndNil(FJoin);
+  if Claimed then
+  begin
+    FSiteClaimed := True;
+    FSettings.WriteBool('site', 'claimed', True);
+    if GLink <> nil then
+      GLink.SetSite(FSiteKey, True);
+    Log('link site: joined to the account - its BookManagers are paired by ticket as they are heard');
+    Toast('Joined your link.epubunum.com account');
+    FPairJoin := False;
+    FPairMsg := 'Joined: your BookManagers pair by themselves as they are heard';
+  end
+  else if E <> '' then
+  begin
+    Log('link site: joining - %s', [E]);
+    FPairMsg := E;
+  end;
+  FDirty := True;
+end;
+
+procedure TReader.SignOutSite;
+var
+  Why: string;
+  Ids: TStringList;
+  I: Integer;
+begin
+  // Sign out (6b): release.php, then the pairings made by ticket forgotten
+  // here (those made by a code stay)
+  Why := SiteSignOut(FReaderId, FSiteKey);
+  if Why <> '' then
+  begin
+    Log('link site: sign out - %s', [Why]);
+    Toast('Not signed out: ' + Why);
+    Exit;
+  end;
+  Ids := TStringList.Create;
+  try
+    FSettings.ReadSection('sitetokens', Ids);
+    for I := 0 to Ids.Count - 1 do
+    begin
+      FSettings.DeleteKey('linktokens', Ids[I]);
+      if GLink <> nil then
+        GLink.Forget(Ids[I]);
+    end;
+    FSettings.EraseSection('sitetokens');
+    FSiteClaimed := False;
+    FSettings.WriteBool('site', 'claimed', False);
+    if GLink <> nil then
+      GLink.SetSite(FSiteKey, False);
+    Log('link site: signed out; %d pairing(s) made by ticket forgotten', [Ids.Count]);
+    Toast('Signed out of the link site');
+  finally
+    Ids.Free;
+  end;
+  if FInLibrary and (FLibKind = lkPrivate) then
+    StartScan;
 end;
 
 procedure TReader.PairChoose(AIdx: Integer);
 var
   Why: string;
 begin
+  // AIdx: the panel's row - the link site's first while not joined
+  FPairSel := AIdx;
+  if JoinRow then
+  begin
+    if AIdx = 0 then
+    begin
+      StartJoin;
+      Exit;
+    end;
+    Dec(AIdx);
+  end;
   if (AIdx < 0) or (AIdx > High(FPairList)) or (GLink = nil) then
     Exit;
   FPairSel := AIdx;
@@ -3784,6 +3966,7 @@ begin
     CloseMenus;
     Exit;
   end;
+  // the second way (6b): its 6-digit code - no account, no internet
   if FPairList[AIdx].Link < 2 then
   begin
     FPairMsg := FPairList[AIdx].Shown + ' needs updating';
@@ -3798,6 +3981,7 @@ begin
   end;
   FPairId := FPairList[AIdx].Id;
   FPairShown := FPairList[AIdx].Shown;
+  FPairSel := AIdx + Ord(JoinRow);
   FPairCode := '';
   FPairMsg := '';
 end;
@@ -3838,6 +4022,17 @@ end;
 
 procedure TReader.PairKey(ASym: Integer);
 begin
+  if FPairJoin then
+  begin
+    // the site's code: only back (the joining goes on)
+    case ASym of
+      SDLK_ESCAPE, SDLK_BACKSPACE, SDLK_RETURN, SDLK_KP_ENTER:
+        FPairJoin := False;
+      SDLK_m: CloseMenus;
+    end;
+    FDirty := True;
+    Exit;
+  end;
   if FPairId <> '' then
   begin
     // the code: the digits (the number pad's too), Backspace, Enter; Esc
@@ -3862,7 +4057,7 @@ begin
   else
     case ASym of
       SDLK_UP: FPairSel := Max(0, FPairSel - 1);
-      SDLK_DOWN: FPairSel := Min(High(FPairList), FPairSel + 1);
+      SDLK_DOWN: FPairSel := Min(High(FPairList) + Ord(JoinRow), FPairSel + 1);
       SDLK_RETURN, SDLK_KP_ENTER, SDLK_SPACE: PairChoose(FPairSel);
       SDLK_ESCAPE, SDLK_BACKSPACE: CloseOverlay;
       SDLK_m: CloseMenus;
@@ -3876,13 +4071,17 @@ var
 begin
   if not InRect(FPairBox, X, Y) then
   begin
-    // beside the box: back (the code to the list, the list to the menu)
-    if FPairId <> '' then
+    // beside the box: back (a code to the list, the list to the menu)
+    if FPairJoin then
+      FPairJoin := False
+    else if FPairId <> '' then
       FPairId := ''
     else
       CloseOverlay;
     Exit;
   end;
+  if FPairJoin then
+    Exit;
   if FPairId <> '' then
   begin
     // the keypad: 1 - 9, then Delete, 0, OK
@@ -3910,8 +4109,9 @@ const
 var
   Th: TTheme;
   R: TSDL_Rect;
-  Px, RowH, TitleH, I, W, H, Y, KeyW, KeyH, G: Integer;
-  S, State: string;
+  Px, RowH, TitleH, I, W, H, Y, KeyW, KeyH, G, N, Off: Integer;
+  S, State, JCode, JSite, JStage: string;
+  JLeft: QWord;
 begin
   Th := GetTheme(FThemeIdx);
   SDL_SetRenderDrawBlendMode(FRenderer, SDL_BLENDMODE_BLEND);
@@ -3931,6 +4131,69 @@ begin
   W := BoxWidth(Px * 26);
   if FPairId = '' then
     RowH := Round(Px * 3.2);   // the list: a server's name, under it how it stands
+  if FPairJoin then
+  begin
+    // the link site's code (6b): shown with the site's address, typed
+    // there by the owner, signed in; this reader asks every few seconds
+    if FJoin <> nil then
+    begin
+      EnterCriticalSection(FJoin.Lock);
+      JCode := FJoin.Code;
+      JSite := FJoin.SiteAddr;
+      JStage := FJoin.Stage;
+      JLeft := 0;
+      if FJoin.Until_ > GetTickCount64 then
+        JLeft := (FJoin.Until_ - GetTickCount64) div 60000 + 1;
+      LeaveCriticalSection(FJoin.Lock);
+    end
+    else
+    begin
+      JCode := '';
+      JSite := '';
+      JStage := '';
+      JLeft := 0;
+    end;
+    if JSite = '' then
+      JSite := 'link.epubunum.com';
+    H := TitleH + Round(Px * 11);
+    if H > FOutH - 8 then
+      H := FOutH - 8;
+    FPairBox := SdlRect((FOutW - W) div 2, (FOutH - H) div 2, W, H);
+    SetDrawRgb(FRenderer, Th.Menu);
+    SDL_RenderFillRect(FRenderer, @FPairBox);
+    DrawText('Join link.epubunum.com', FPairBox.x + Px,
+      FPairBox.y + (TitleH - TTF_FontHeight(FFonts.Get(Round(Px * 1.1), 5))) div 2, Round(Px * 1.1), 5, Th.Fg, W - 2 * Px);
+    SetDrawRgb(FRenderer, Th.Accent);
+    R := SdlRect(FPairBox.x, FPairBox.y + TitleH - 2, W, 2);
+    SDL_RenderFillRect(FRenderer, @R);
+    Y := FPairBox.y + TitleH + Px div 2;
+    DrawText('On ' + JSite + ', signed in, type:', FPairBox.x + Px, Y, Round(Px * 0.85), 4, Th.Fg, W - 2 * Px);
+    if JCode <> '' then
+      DrawText(JCode, FPairBox.x + (W - UiWidth(JCode, Round(Px * 2.2), 5)) div 2, Y + Round(Px * 1.6),
+        Round(Px * 2.2), 5, Th.Fg)
+    else
+      DrawText('...', FPairBox.x + (W - UiWidth('...', Round(Px * 2.2), 5)) div 2, Y + Round(Px * 1.6),
+        Round(Px * 2.2), 5, Th.Dim);
+    if FPairMsg <> '' then
+      S := FPairMsg
+    else if (JCode <> '') and (JLeft > 0) then
+      S := Format('%s (%d min left)', [JStage, JLeft])
+    else
+      S := JStage;
+    Y := Y + Round(Px * 4.6);
+    G := Round(Px * 1.05);
+    Y := Y + G * DrawWrapped(S, FPairBox.x + Px, Y, Round(Px * 0.8), 4, Th.Dim, W - 2 * Px, 2, G) + G div 3;
+    if (FJoin = nil) and (FPairMsg <> '') and not FSiteClaimed then
+      S := 'Back, then Join again to try again.'
+    else
+      S := 'Then every BookManager of your account pairs by itself.';
+    DrawWrapped(S, FPairBox.x + Px, Y, Round(Px * 0.8), 4, Th.Dim, W - 2 * Px, 2, G);
+    if not FTouch then
+      DrawText('Esc: back (it keeps waiting)', FPairBox.x + Px, FPairBox.y + H - Round(Px * 1.6), Round(Px * 0.8), 4,
+        Th.Dim, W - 2 * Px);
+    FRedraw := True;
+    Exit;
+  end;
   if FPairId <> '' then
   begin
     // the code, typed: on a touch screen a keypad (4 rows of 3)
@@ -3992,8 +4255,11 @@ begin
         FPairBox.y + H - Round(Px * 1.6), Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
     Exit;
   end;
-  // the list: every BookManager heard, and how it stands
-  H := TitleH + Max(1, Length(FPairList)) * RowH + Round(Px * 2.6);
+  // the list: the link site first while not joined (6b's first way in),
+  // then every BookManager heard and how it stands (a code: the second way)
+  Off := Ord(JoinRow);
+  N := Length(FPairList) + Off;
+  H := TitleH + Max(1, N) * RowH + Round(Px * 2.6);
   if H > FOutH - 8 then
     H := FOutH - 8;
   FPairBox := SdlRect((FOutW - W) div 2, (FOutH - H) div 2, W, H);
@@ -4004,16 +4270,29 @@ begin
   SetDrawRgb(FRenderer, Th.Accent);
   R := SdlRect(FPairBox.x, FPairBox.y + TitleH - 2, W, 2);
   SDL_RenderFillRect(FRenderer, @R);
-  SetLength(FPairRects, Length(FPairList));
-  FPairSel := EnsureRange(FPairSel, 0, Max(0, High(FPairList)));
-  if Length(FPairList) = 0 then
+  SetLength(FPairRects, N);
+  FPairSel := EnsureRange(FPairSel, 0, Max(0, N - 1));
+  if Off = 1 then
+  begin
+    R := SdlRect(FPairBox.x, FPairBox.y + TitleH, W, RowH);
+    FPairRects[0] := R;
+    if FPairSel = 0 then
+    begin
+      SetDrawRgb(FRenderer, Th.MenuChosen);
+      SDL_RenderFillRect(FRenderer, @R);
+    end;
+    DrawText('Join with link.epubunum.com', R.x + Px, R.y + Px div 2, Px, 5, Th.Fg, W - 2 * Px);
+    DrawText('Pairs all your BookManagers at once', R.x + Px, R.y + Round(Px * 1.75),
+      Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
+  end
+  else if Length(FPairList) = 0 then
     DrawText('Looking for BookManagers on this network...', FPairBox.x + Px, FPairBox.y + TitleH + Px div 2, Px, 4,
       Th.Dim, W - 2 * Px);
   for I := 0 to High(FPairList) do
   begin
-    R := SdlRect(FPairBox.x, FPairBox.y + TitleH + I * RowH, W, RowH);
-    FPairRects[I] := R;
-    if I = FPairSel then
+    R := SdlRect(FPairBox.x, FPairBox.y + TitleH + (I + Off) * RowH, W, RowH);
+    FPairRects[I + Off] := R;
+    if I + Off = FPairSel then
     begin
       SetDrawRgb(FRenderer, Th.MenuChosen);
       SDL_RenderFillRect(FRenderer, @R);
@@ -4021,7 +4300,12 @@ begin
     if FPairList[I].Link < 2 then
       State := 'needs updating'
     else if FPairList[I].Paired and FPairList[I].Reachable then
-      State := Format('paired - %d books', [Length(FPairList[I].Books)])
+      State := Format('paired%s - %d books', [BoolToStr(FPairList[I].ByTicket, ' by your account', ''),
+        Length(FPairList[I].Books)])
+    else if FSiteClaimed and not FPairList[I].Paired and (FPairList[I].Note <> '') and (FPairList[I].Note <> 'not paired') then
+      State := FPairList[I].Note + ' - or choose: its code'
+    else if FSiteClaimed and not FPairList[I].Paired then
+      State := 'pairing by your account... (or choose: its code)'
     else if FPairList[I].Paired then
       State := 'paired - ' + FPairList[I].Note
     else
@@ -4033,10 +4317,12 @@ begin
   end;
   if FPairMsg <> '' then
     S := FPairMsg
+  else if FSiteClaimed then
+    S := 'Joined to link.epubunum.com: your BookManagers pair by themselves'
   else if FTouch then
-    S := 'Tap one to pair with it'
+    S := 'Tap one'
   else
-    S := 'Enter: pair with it (its admin program then shows a code)   Esc: back';
+    S := 'Enter: choose (a BookManager: its admin program shows a code)   Esc: back';
   DrawText(S, FPairBox.x + Px, FPairBox.y + H - Round(Px * 1.8), Round(Px * 0.8), 4, Th.Dim, W - 2 * Px);
   FRedraw := True;   // the list changes as servers are heard
 end;
@@ -4345,6 +4631,9 @@ begin
   finally
     Tokens.Free;
   end;
+  GLink.SetSite(FSiteKey, FSiteClaimed);
+  Log('link site: %s', [BoolToStr(FSiteClaimed, 'joined to an account at link.epubunum.com - BookManagers of it are paired by ticket as they are heard',
+    BoolToStr(FSiteKey <> '', 'known to link.epubunum.com, in no account', 'not joined (the pairing panel''s first row joins)'))]);
   EpubStreamOpener := OpenLinkBook;
 
   if BookArg <> '' then
@@ -4378,9 +4667,32 @@ begin
           Tokens.Free;
         end;
       end;
+      Arg := GLink.TakeNewTokens;
+      if Arg <> '' then
+      begin
+        // pairings by ticket: kept as a code's are, and listed as the
+        // site's (what Sign out forgets - 6b)
+        Tokens := TStringList.Create;
+        try
+          Tokens.Text := Arg;
+          for I := 0 to Tokens.Count - 1 do
+            if Tokens.Names[I] <> '' then
+            begin
+              FSettings.WriteString('linktokens', Tokens.Names[I], Tokens.ValueFromIndex[I]);
+              FSettings.WriteBool('sitetokens', Tokens.Names[I], True);
+              Toast('Paired by your link.epubunum.com account');
+            end;
+        finally
+          Tokens.Free;
+        end;
+        if FInLibrary and (FLibKind <> lkPrivate) and (FOverlay = ovPair) then
+          SetLibKind(lkPrivate);
+      end;
       if GLink.TakeChanged and FInLibrary and (FLibKind = lkPrivate) then
         StartScan;   // a BookManager came, went or listed: Private again
     end;
+    if FJoin <> nil then
+      PollJoin;
     if FInLibrary then
     begin
       PollScan;

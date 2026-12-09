@@ -288,10 +288,38 @@ This file keeps what a session needs that the README does not.
   audio copied out, the server killed -> "gone" in 14 s, its books
   faint; arm64 built. NOT on the Pi.
 
+- 0.0.20 (08:37 - 08:5x, the owner: "The pairing should be via
+  link.epubunum.com"): THE LINK SITE (Link-protocol 6b / 12c) through
+  fpcBookManager's common/uLinkSite.pas (TLinkSite; app 'fpcReader', the
+  reader's [link] id as its install id - LinkSiteId leaves a UUID as it
+  is). uLink: TSiteJoin (a thread: register once - the key to [site] key
+  at once, never logged; status; code.php; status every interval until
+  claimed / run out; 409 = the key lost), SiteSignOut (release.php),
+  TLink.PairByTicket from Tend for an unpaired server while joined, at
+  most once in 5 minutes (TicketAt): anonymous /info "ticket":true ->
+  ticket.php (ticket + secret) -> POST /pair/ticket?client&ticket&nonce
+  (X-Link-Client) -> the proof checked against LinkPairedProof(
+  LinkTicketToken(secret, server id, reader id), nonce); a token in the
+  answer refused; the new token through TakeNewTokens to [linktokens] and
+  [sitetokens] (what Sign out forgets). The panel: "Join with
+  link.epubunum.com" first while not joined (JoinRow - PairChoose's index
+  shifted by it), the join view (FPairJoin: the code large, the site, the
+  minutes left, DrawWrapped - a new word-wrapping helper), Esc back
+  (the joining goes on); joined -> Private shown. Settings > Sign out of
+  the link site (mrSignOut, RowCanDo = FSiteClaimed). [site] url = ANOTHER
+  SITE FOR TESTING ONLY (uLink.LinkSiteUrl, read, never written).
+  SEEN in the workspace against bookmanagerd 0.0.48 (its siteKey /
+  siteUrl / claimed set by hand) and a stand-in site (Python, below):
+  joined, paired by ticket and then proved + listed (so both sides make
+  the same token), kept after a restart, Sign out, a 403 ticket on the
+  row, the site unreachable, the 6-digit code still working, 1280x800
+  and 800x480 touch; arm64 built. NOT against link.epubunum.com itself
+  (no install made there - the owner's account) and NOT on the Pi.
+
 ## Known, to do
 
-- PRIVATE - NOT YET: the link site (6b / 12c tickets - the owner's
-  readers pair with the Pi by his account now), a server of the reader's
+- PRIVATE - NOT YET: the QR code of the link site's url (6b "where
+  possible"), the account's other installs (status.php's list), a server of the reader's
   own (Epubunum's usual way: the reader shows the code), Cached copies,
   Download book, offers, one cover per book across servers / editions /
   Downloaded (rule 3, 6a), Show unavailable books, the pairings' End
@@ -341,6 +369,14 @@ This file keeps what a session needs that the README does not.
 
 ## Test aids
 
+- The link site without link.epubunum.com: a stand-in of its API
+  (register / code / status / ticket / check / release, plus GET
+  /test/codes and /test/claim?code= to "type" a code) - a 60-line
+  Python http.server, rebuilt as needed, never delivered. The reader's
+  ini `[site] url=http://127.0.0.1:PORT`; bookmanagerd's json
+  `siteKey`, `siteUrl`, `claimed: true` set by hand, its id:key given to
+  the stand-in as an install already claimed.
+
 - `--ao null --screenshot FILE.ppm --after S` with Xvfb: a picture of the
   screen without a display or sound. xdotool drives the keys.
 - EpubConsole (Epubunum's demos) builds with FPC: `--clip-timings` and
@@ -349,7 +385,7 @@ This file keeps what a session needs that the README does not.
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
 
-## Session handover (2026-12-09 02:3x, after fpcReader 19) - READ THIS FIRST
+## Session handover (2026-12-09 08:5x, after fpcReader 20) - READ THIS FIRST
 
 Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x) built fpcReader 01 - 09,
 Epubunum 761 and 762. Session 2 (00:36 - 00:5x, the owner: "continue")
@@ -382,7 +418,12 @@ WHERE IT STANDS
   src/uLibrary.pas, src/uMpv.pas, src/uSdl.pas, build.sh, README.md,
   notes/ui-design.md, CLAUDE.md - Private; and the owner's `git
   submodule add https://github.com/WhisperBooks/fpcBookManager.git
-  external/fpcBookManager`). NEXT: 0.0.20 Public. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
+  external/fpcBookManager`), then 0.0.20 (20 on top of 19:
+  src/fpcReader.lpr, src/uLink.pas, README.md, notes/ui-design.md,
+  CLAUDE.md - pairing by link.epubunum.com). NEXT: 0.0.21 Public.
+  THE fpcBookManager SUBMODULE WAS NOT ON GITHUB after 0.0.19's push
+  (a fresh clone does not build): the owner's `git submodule add` asked
+  again with 20. 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
   up to 0.0.10 (the owner 00:59: 0.0.9 and 0.0.10 both ran, the lines
   in the middle half on both; "about to do 11") - nothing else reported
   from them yet.

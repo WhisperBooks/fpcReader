@@ -26,8 +26,8 @@ unit uLink;
 interface
 
 uses
-  Classes, SysUtils, DateUtils, fpjson, fphttpclient, Sockets, BaseUnix,
-  uLinkCommon, uSha256;
+  Classes, SysUtils, DateUtils, Math, fpjson, fphttpclient, Sockets, BaseUnix,
+  uLinkCommon, uSha256, uLinkSite;
 
 const
   LINK_BOOK_SCHEME = 'bookmanager://';
@@ -35,6 +35,9 @@ const
   STREAM_BLOCKS_KEPT = 32;
   LINK_LIST_MS = 20000;         // /books asked for this often (section 7)
   LINK_LOCAL_LOOK_MS = 10000;   // 127.0.0.1's ports looked at this often
+  TICKET_AGAIN_MS = 300000;     // a pairing by ticket that did not work: again after 5 minutes (6b)
+  { What fpcReader is called at the link site (register.php's app). }
+  SITE_APP = 'fpcReader';
 
 type
   TLinkBook = record
@@ -62,6 +65,8 @@ type
     ProveAt: QWord;            // the next try to prove, 0 = at once
     Books: TLinkBookArray;
     Note: string;              // why not reachable, for the log and the screen
+    TicketAt: QWord;           // the last pairing by ticket tried (0 never)
+    ByTicket: Boolean;         // paired by a ticket of the link site
     Lock: TRTLCriticalSection;
     constructor Create;
     destructor Destroy; override;
@@ -73,7 +78,7 @@ type
   TLinkServerInfo = record
     Id, Shown, Host, Note: string;
     Port, Link: Integer;
-    Paired, Reachable, Local: Boolean;
+    Paired, Reachable, Local, ByTicket: Boolean;
     Books: TLinkBookArray;
   end;
   TLinkServerInfoArray = array of TLinkServerInfo;
@@ -89,6 +94,7 @@ type
     procedure Heard(const AJson, AFrom: string);
     procedure LookLocal;
     procedure Tend(S: TLinkServer);
+    procedure PairByTicket(S: TLinkServer);
     procedure Say(const AText: string);
     function FindLocked(const AId: string): TLinkServer;
   protected
@@ -98,6 +104,12 @@ type
     { Tokens kept: server id -> token (the settings' [link]). Read by the
       thread, set by the window (Pair). }
     Tokens: TStringList;
+    { The link site (Link-protocol 6b): this reader's key there ('' none)
+      and whether an account has it - set by the window (Lock). }
+    SiteKey: string;
+    SiteClaimed: Boolean;
+    { Pairings made here by ticket (id=token): the window keeps them. }
+    NewTokens: TStringList;
     constructor Create(const AReaderId, AReaderName: string; ATokens: TStrings);
     destructor Destroy; override;
     { What has been found, for the window. }
@@ -115,7 +127,32 @@ type
     function ConfirmPair(const AId, ACode: string; out ATokenOut: string): string;
     { Forget a pairing (this side only). }
     procedure Forget(const AId: string);
+    { The pairings made by ticket since asked (id=token lines), '' none. }
+    function TakeNewTokens: string;
+    { The link site's state, as the window sets it. }
+    procedure SetSite(const AKey: string; AClaimed: Boolean);
   end;
+
+  { Joining the owner's account at link.epubunum.com (Link-protocol 6b):
+    registered once (the key kept by the window), a code asked for and
+    shown, the site asked every few seconds until the code is typed
+    there. Read by the window under Lock. }
+  TSiteJoin = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Lock: TRTLCriticalSection;
+    ReaderId, Title: string;
+    Key: string;               // in: the key kept ('' = register); out: the key to keep
+    Code, SiteAddr, Url: string;
+    Until_: QWord;             // the code lasts until then (GetTickCount64)
+    Claimed: Boolean;
+    Error: string;
+    Stage: string;             // what it is doing, for the screen
+    constructor Create(const AReaderId, ATitle, AKey: string);
+    destructor Destroy; override;
+  end;
+
 
   { A book of a server, read by blocks of signed /book calls. }
   TLinkBookStream = class(TStream)
@@ -145,6 +182,15 @@ var
   { The link, while the program runs (nil before it starts). }
   GLink: TLink = nil;
 
+var
+  { The link site's address: '' = link.epubunum.com (LINK_SITE_URL).
+    Another only for testing ([site] url in the ini) - set before the
+    threads start. }
+  LinkSiteUrl: string = '';
+
+{ Leaves the account at the link site (release.php): '' = done, else why
+  not. The pairings made by ticket are forgotten by the window. }
+function SiteSignOut(const AReaderId, AKey: string): string;
 { A book's name in the library: bookmanager://<server id>/<path, URL-encoded>. }
 function LinkBookName(const AServerId, APath: string): string;
 { Its parts back; False when it is not such a name. }
@@ -422,6 +468,7 @@ begin
   FLogLines := TStringList.Create;
   Tokens := TStringList.Create;
   Tokens.Assign(ATokens);
+  NewTokens := TStringList.Create;
   ReaderId := AReaderId;
   ReaderName := AReaderName;
   FSock := -1;
@@ -441,6 +488,7 @@ begin
   FServers.Free;
   FLogLines.Free;
   Tokens.Free;
+  NewTokens.Free;
   DoneCriticalSection(FLock);
   inherited;
 end;
@@ -629,6 +677,7 @@ end;
 
 procedure TLink.Tend(S: TLinkServer);
 var
+  Ticketing: Boolean;
   Note: string;
   Status, I: Integer;
   Body: TBytes;
@@ -659,12 +708,24 @@ begin
   end;
   if S.Token = '' then
   begin
-    if S.Note <> 'not paired' then
+    // the link site's account (6b): paired by a ticket when it is heard
+    EnterCriticalSection(FLock);
+    Ticketing := SiteClaimed and (SiteKey <> '');
+    LeaveCriticalSection(FLock);
+    if Ticketing and ((S.TicketAt = 0) or (GetTickCount64 - S.TicketAt > TICKET_AGAIN_MS)) then
     begin
-      S.Note := 'not paired';
-      InterlockedExchange(FChanged, 1);
+      S.TicketAt := GetTickCount64;
+      PairByTicket(S);
     end;
-    Exit;
+    if S.Token = '' then
+    begin
+      if (S.Note = '') or (S.Note = 'paired') then
+      begin
+        S.Note := 'not paired';
+        InterlockedExchange(FChanged, 1);
+      end;
+      Exit;
+    end;
   end;
   if not S.Proved then
   begin
@@ -828,6 +889,297 @@ begin
   end;
 end;
 
+procedure TLink.PairByTicket(S: TLinkServer);
+var
+  Status: Integer;
+  Body: TBytes;
+  O: TJSONObject;
+  Key, Ticket, Secret, Nonce, Token, Proof, Url: string;
+  Site: TLinkSite;
+  H: TStringList;
+begin
+  // Link-protocol 6b and 12c: /info says "ticket" (an account has it);
+  // ticket.php gives a ticket and its secret; POST /pair/ticket with a
+  // nonce answers a PROOF - the token is made here from the secret, never
+  // sent. Nothing is sent to a server of link 1 (12d).
+  EnterCriticalSection(FLock);
+  Key := SiteKey;
+  LeaveCriticalSection(FLock);
+  EnterCriticalSection(S.Lock);
+  Url := 'http://' + S.Address;
+  LeaveCriticalSection(S.Lock);
+  if not HttpDo('GET', Url + '/info', nil, Status, Body, ANSWER_MOST_STRANGER) or (Status <> 200) then
+    Exit;
+  O := ParseJsonObject(BodyText(Body));
+  if O = nil then
+    Exit;
+  try
+    if JInt(O, 'link', 1) < 2 then
+    begin
+      S.Note := 'needs updating';
+      Exit;
+    end;
+    if not JBool(O, 'ticket') then
+    begin
+      S.Note := 'in no account at the link site: pair by its code';
+      Exit;
+    end;
+  finally
+    O.Free;
+  end;
+  Site := TLinkSite.Create(SITE_APP, ReaderId, Key, LinkSiteUrl);
+  try
+    try
+      Ticket := Site.Ticket(S.Id, Secret);
+    except
+      on E: ELinkSite do
+      begin
+        if E.Status = 403 then
+          S.Note := 'not of this link site account'
+        else
+          S.Note := 'the link site: ' + E.Message;
+        Say(Format('%s (%s): no ticket - %s', [S.Shown, S.Id, E.Message]));
+        InterlockedExchange(FChanged, 1);
+        Exit;
+      end;
+    end;
+  finally
+    Site.Free;
+  end;
+  if Secret = '' then
+  begin
+    S.Note := 'the link site gave no secret with the ticket - it needs updating';
+    Say(S.Shown + ': ' + S.Note);
+    Exit;
+  end;
+  Nonce := NewToken;
+  H := TStringList.Create;
+  try
+    H.Values['X-Link-Client'] := UrlEncode(ReaderName);
+    if not HttpDo('POST', Url + '/pair/ticket?client=' + UrlEncode(ReaderId) + '&ticket=' + UrlEncode(Ticket)
+      + '&nonce=' + Nonce, H, Status, Body, ANSWER_MOST_STRANGER) or (Status = 0) then
+      Exit;
+  finally
+    H.Free;
+  end;
+  if Status <> 200 then
+  begin
+    case Status of
+      404: S.Note := 'takes no tickets: pair by its code';
+      403: S.Note := 'refused the ticket: ' + ErrorOf(Body);
+      429: S.Note := 'too many tickets refused: later';
+    else
+      S.Note := Format('/pair/ticket %d %s', [Status, ErrorOf(Body)]);
+    end;
+    Say(Format('%s (%s): %s', [S.Shown, S.Id, S.Note]));
+    InterlockedExchange(FChanged, 1);
+    Exit;
+  end;
+  O := ParseJsonObject(BodyText(Body));
+  if O = nil then
+    Exit;
+  try
+    // a token in the answer instead of a proof: a server of before (12c)
+    if (JStr(O, 'token') <> '') or (JStr(O, 'proof') = '') then
+    begin
+      S.Note := 'answered a token, not a proof - it needs updating';
+      Say(S.Shown + ': ' + S.Note);
+      Exit;
+    end;
+    Proof := JStr(O, 'proof');
+  finally
+    O.Free;
+  end;
+  Token := LinkTicketToken(Secret, S.Id, ReaderId);
+  if not SameSecret(Proof, LinkPairedProof(Token, Nonce)) then
+  begin
+    S.Note := 'its proof of the ticket''s pairing was wrong';
+    Say(S.Shown + ': ' + S.Note);
+    Exit;
+  end;
+  EnterCriticalSection(FLock);
+  Tokens.Values[S.Id] := Token;
+  NewTokens.Values[S.Id] := Token;
+  LeaveCriticalSection(FLock);
+  EnterCriticalSection(S.Lock);
+  S.Token := Token;
+  S.ByTicket := True;
+  S.Proved := False;
+  S.Session := '';
+  S.ProveAt := 0;
+  S.Note := '';
+  LeaveCriticalSection(S.Lock);
+  Say(Format('paired with %s (%s) by a ticket of the link site', [S.Shown, S.Id]));
+  InterlockedExchange(FChanged, 1);
+end;
+
+function TLink.TakeNewTokens: string;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := NewTokens.Text;
+    NewTokens.Clear;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+procedure TLink.SetSite(const AKey: string; AClaimed: Boolean);
+var
+  I: Integer;
+begin
+  EnterCriticalSection(FLock);
+  try
+    SiteKey := AKey;
+    SiteClaimed := AClaimed;
+    // joined now: every unpaired server tried at once
+    if AClaimed then
+      for I := 0 to FServers.Count - 1 do
+        TLinkServer(FServers[I]).TicketAt := 0;
+  finally
+    LeaveCriticalSection(FLock);
+  end;
+end;
+
+{ ---- the link site: joining, signing out ---- }
+
+constructor TSiteJoin.Create(const AReaderId, ATitle, AKey: string);
+begin
+  InitCriticalSection(Lock);
+  ReaderId := AReaderId;
+  Title := ATitle;
+  Key := AKey;
+  Stage := 'Asking for a code...';
+  FreeOnTerminate := False;
+  inherited Create(False);
+end;
+
+destructor TSiteJoin.Destroy;
+begin
+  DoneCriticalSection(Lock);
+  inherited;
+end;
+
+procedure TSiteJoin.Execute;
+var
+  Site: TLinkSite;
+  C: TLinkSiteCode;
+  Others: TLinkSiteInstalls;
+  K: string;
+  Wait, I: Integer;
+
+  procedure SetStage(const AStage: string);
+  begin
+    EnterCriticalSection(Lock);
+    Stage := AStage;
+    LeaveCriticalSection(Lock);
+  end;
+
+begin
+  EnterCriticalSection(Lock);
+  K := Key;
+  LeaveCriticalSection(Lock);
+  Site := TLinkSite.Create(SITE_APP, ReaderId, K, LinkSiteUrl);
+  try
+    try
+      // once: made known, the key kept (a secret - never in the log)
+      if K = '' then
+      begin
+        K := Site.Register(Title);
+        EnterCriticalSection(Lock);
+        Key := K;
+        LeaveCriticalSection(Lock);
+      end;
+      if Site.Status(Others) then
+      begin
+        EnterCriticalSection(Lock);
+        Claimed := True;
+        LeaveCriticalSection(Lock);
+        Exit;
+      end;
+      C := Site.AskCode;
+      EnterCriticalSection(Lock);
+      Code := C.Code;
+      SiteAddr := C.Site;
+      Url := C.Url;
+      Until_ := GetTickCount64 + QWord(Max(60, C.ExpiresIn)) * 1000;
+      Stage := 'Waiting for it...';
+      LeaveCriticalSection(Lock);
+      Wait := C.Interval;
+      if (Wait < 2) or (Wait > 30) then
+        Wait := 5;
+      while not Terminated do
+      begin
+        for I := 1 to Wait * 10 do
+        begin
+          if Terminated then
+            Exit;
+          Sleep(100);
+        end;
+        if GetTickCount64 > Until_ then
+        begin
+          EnterCriticalSection(Lock);
+          Error := 'The code ran out: ask for another';
+          LeaveCriticalSection(Lock);
+          Exit;
+        end;
+        try
+          if Site.Status(Others) then
+          begin
+            EnterCriticalSection(Lock);
+            Claimed := True;
+            LeaveCriticalSection(Lock);
+            Exit;
+          end;
+        except
+          on E: ELinkSite do
+            if E.Status <> 0 then
+              raise;   // not reached: asked again at the next turn
+        end;
+      end;
+    except
+      on E: ELinkSite do
+      begin
+        EnterCriticalSection(Lock);
+        if E.Status = 409 then
+          Error := 'The link site knows this reader but its key was lost here'
+        else if E.Status = 0 then
+          Error := 'link.epubunum.com was not reached: is this Pi on the internet?'
+        else
+          Error := E.Message;
+        LeaveCriticalSection(Lock);
+      end;
+      on E: Exception do
+      begin
+        EnterCriticalSection(Lock);
+        Error := E.Message;
+        LeaveCriticalSection(Lock);
+      end;
+    end;
+  finally
+    Site.Free;
+    SetStage('');
+  end;
+end;
+
+function SiteSignOut(const AReaderId, AKey: string): string;
+var
+  Site: TLinkSite;
+begin
+  Result := '';
+  Site := TLinkSite.Create(SITE_APP, AReaderId, AKey, LinkSiteUrl);
+  try
+    try
+      Site.Release;
+    except
+      on E: Exception do
+        Result := E.Message;
+    end;
+  finally
+    Site.Free;
+  end;
+end;
+
 function TLink.Snapshot: TLinkServerInfoArray;
 var
   I: Integer;
@@ -851,6 +1203,7 @@ begin
       Result[I].Reachable := S.Reachable and (S.HeardAt > 0)
         and (GetTickCount64 - S.HeardAt < LINK_GONE_SECONDS * 1000 + 10000 * Ord(S.Local));
       Result[I].Local := S.Local;
+      Result[I].ByTicket := S.ByTicket;
       Result[I].Books := Copy(S.Books);
       LeaveCriticalSection(S.Lock);
     end;

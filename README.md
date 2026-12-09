@@ -102,17 +102,27 @@ books of your own server, fpcBookManager's bookmanagerd (Epubunum's
 `notes/Link-protocol.md`). Choosing Private the first time (or again
 while it is shown) opens "Get books from BookManager": the BookManagers
 heard on the network, and one on this machine (looked for on 127.0.0.1 -
-bookmanagerd may run on the same Pi). Choose one: it is asked for a
-code, which its admin program shows on its Devices tab; type it here (a
-touch screen: a keypad) - paired, its books are Private's. A book is
+bookmanagerd may run on the same Pi). Its first row, **Join with
+link.epubunum.com**, joins your account there (Epubunum's link site -
+the first way, as the other readers): the reader shows a code like
+`ABCD-EFGH`; on link.epubunum.com, signed in, type it. From then on every
+BookManager of your account is paired as soon as it is heard (the site
+gives a ticket; the server checks it with the site; nothing to type) -
+the Pi needs the internet for this, the books still come over your
+network. Settings > Sign out of the link site leaves the account and
+forgets the pairings it made. The second way, without an account or the
+internet: choose a BookManager - it is asked for a code, which its admin
+program shows on its Devices tab; type it here (a touch screen: a
+keypad) - paired, its books are Private's. A book is
 read from the server in pieces and its narration played from it (nothing
 copied); a book whose file is on this machine (bookmanagerd on the same
 Pi) is read from the file, labelled "Downloaded"; a server not heard for
 a few seconds leaves its books faint, "Unavailable". The link is link 2:
 the server proves the pairing before anything is sent, every call is
 signed, the token never travels; a server of link 1 "needs updating".
-The pairings are kept in the ini's `[linktokens]` (secrets: the file is
-yours). Public comes next.
+The pairings are kept in the ini's `[linktokens]`, the link site's key
+in `[site] key` (secrets: the file is yours); `[sitetokens]` lists the
+pairings made by the account (what Sign out forgets). Public comes next.
 
 ### The menu, the themes, the highlighting
 
@@ -275,6 +285,19 @@ with a stand-in backlight folder (idle, the menu's Screen off, a media
 key in the dark, lit again after a SIGTERM) - x86-64, and the arm64 build
 under qemu. Not on a touch screen yet: SDL's real touches arrive as
 mouse events marked as touches, which is what was tried here.
+
+0.0.20 in the workspace only (2026-12-09 08:4x): joining by the link
+site's code and pairing by its ticket, against a real bookmanagerd 0.0.48
+and a stand-in for link.epubunum.com's API on 127.0.0.1 (the reader's
+`[site] url=` and bookmanagerd's `siteUrl` - for testing only): the code
+shown, "typed" on the stand-in, joined, the server paired by ticket
+within a second, its proof checked, then its pairing proved and its 11
+books listed; kept after a restart; Sign out (the ticket's pairing
+forgotten, the 6-digit code's kept); a refused ticket shown on the
+server's row and tried once; the site unreachable; the 6-digit code
+still the second way; 1280x800 and the HyperPixel's 800x480. NOT against
+the real link.epubunum.com: the reader has not been joined to an
+account there (it makes an install at the site, the owner's).
 
 In the workspace (2026-12-08, before the Pi):
 
