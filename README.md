@@ -7,8 +7,9 @@ Pascal only, no Lazarus: [Epubunum](https://github.com/WhisperBooks/Epubunum)'s
 `lib/` reads the book, SDL2 + SDL2_ttf draw it, libmpv plays it, and the
 words are lit as they are read.
 
-Step 1 (this): a book on the machine, read and played. Not yet: the
-library, BookManager and the Public library, touch gestures, the HyperPixel.
+Step 1: a book on the machine, read and played. Step 2 (0.0.10, being
+tried): the HyperPixel 4 - the screen turned, touch, the backlight put out
+when idle. Not yet: the library, BookManager and the Public library.
 
 ## On the Pi (Debian 13 / Raspberry Pi OS, 64-bit)
 
@@ -47,6 +48,11 @@ submodule, FastMM5, is for Delphi on Windows) fetches it, and after a
     --threads N             threads for a book's first open (0 = one a
                             core, the default; 1 = one thread)
     --word N                start at word N of the book
+    --rotate 0|90|180|270   the screen turned (this run; the ini keeps one)
+    --touch                 the touch layout (a mouse can try it)
+    --backlight DIR         the backlight to put out (default: the first in
+                            /sys/class/backlight; a test aid: any folder
+                            with brightness and max_brightness files)
     --screenshot FILE.ppm   a picture of the screen after --after seconds, then quit
     --after SECONDS         (a test aid)
 
@@ -62,8 +68,9 @@ submodule, FastMM5, is for Delphi on Windows) fetches it, and after a
 | G | back to the narration (after scrolling away from it) |
 | - / = (0) | slower / faster (normal) - 0.5x to 3x, the voice's pitch kept |
 | Ctrl - / Ctrl = (Ctrl 0) | smaller / larger text (as it was) |
-| T | theme: light, sepia, dark |
+| T | the next theme |
 | C | contents |
+| M | the menu (below) |
 | H, F1 | help |
 | F, F11 / Esc | full screen / leave it |
 | Q | quit |
@@ -71,22 +78,118 @@ submodule, FastMM5, is for Delphi on Windows) fetches it, and after a
 The keyboard's media keys (play, next, previous) work too; a click on the
 bar at the bottom plays / pauses.
 
+### The menu, the themes, the highlighting
+
+They follow Epubunum's design (`external/Epubunum/notes/ui-design.md`;
+how fpcReader stands against it, section by section:
+`notes/ui-design.md`). The menu's rows come from Epubunum's
+`notes/reader-menu.json` and the themes from its `reader-themes.json`,
+through `tools/gen_tables.py` (which writes `src/uReaderTables.pas` - run
+it when Epubunum's tables change). M opens the menu, headed with the
+book's title: Contents, Reading > (Speed, Text size), Highlighting >
+(Highlight: Word, Phrase or Sentence; Highlight type: All or Trailing;
+Highlight word: On / Off), Settings > (Look and Feel > Theme; Controls),
+About, Exit - and on a touch screen Back to the book first. Up / Down a
+row, Left / Right a value, Enter chooses (a value: the next), Esc,
+Backspace or a right click go back a menu; M closes them all. Every box is
+60 - 80 % of the screen's width.
+
+The themes: Light, Dark (the first start's), Sepia, Black, High contrast,
+E-ink light, E-ink dark (the sentence underlined, the word framed),
+Colour e-ink, Colour e-ink dark. The highlighting starts as the SENTENCE
+being read (a paragraph's end ends one) with the word in its own colour;
+Phrase is the book's own clip; Word the word alone; Trailing lights only
+up to the word.
+
+### Touch
+
+On a touch screen (found by itself; `touch=1` in the ini or `--touch` to
+have it anyway) the bar at the bottom is a finger tall: the menu button at
+its left, play / pause at its right; a tap on the rest of the bar opens the
+menu too (or, when playing and scrolled away, goes back to the reading -
+the bar says so). Tap a word: play from it. Drag: scroll; a flick goes on.
+The menu (above), rows a finger tall: a tap chooses; a value row's left
+side steps it down, the rest up; a tap beside it goes back. The contents
+scroll by dragging; a tap on a row goes there. The text starts large:
+3/40 of the screen's short side - 36 px on the HyperPixel's 480 (235 ppi:
+about 3.9 mm, a printed book's size); Text size in the menu changes it.
+The menus, the boxes and the bar start the same size (a menu's words 27
+px there, its seven rows filling the 480) and keep it whatever the text's;
+`uipx` in `[screen]` sets their size by hand (0: the screen's).
+
+### The screen put out
+
+Where there is a backlight (`/sys/class/backlight`: the HyperPixel 4 has
+one, an HDMI monitor none) it is put out after `blankseconds` (120) without
+a touch or a key while nothing plays; while playing, never
+(`blankplayingseconds=0`; a number: after that long) - the sound goes on. The first tap, click or key only wakes it; a headset's or
+keyboard's media keys work in the dark and leave it dark. It is lit again
+when the reader ends.
+
 The log: `build/logs/fpcReader.log` (the run before: `fpcReader.old.log`)
 - each line timed: which build ran, the libraries and fonts found, the
 window and its video driver, how long the book took to open (and why),
 each chapter laid out, each audio file loaded and how it is read, play /
 pause, mpv's own warnings. The same lines go to the terminal.
 
-Kept between runs: `~/.config/fpcreader/fpcreader.ini` (theme, text size,
-speed, the last book, each book's place). Two sound settings there:
+Kept between runs: `~/.config/fpcreader/fpcreader.ini` (`[view]` theme by
+name, text size, `highlight`, `highlightTrailing`, `highlightWord`;
+speed, the last book, each book's place). The text flows to the window's
+width, whatever its size. Two sound settings there:
 `keepalive=1` keeps the sound output open (silence) while paused, so a
 Bluetooth receiver is not put to sleep and play resumes at once;
 `keepaliveseconds=300` closes it after that long paused (Space then goes
-on from the same word). `keepalive=0`: closed at every pause. `~/.cache/fpcreader/`: each
+on from the same word). `keepalive=0`: closed at every pause. The screen,
+`[screen]`: `rotate` (0, 90, 180, 270 - degrees clockwise), `touchrotate`
+(`same`, or the touches' own when the touch screen's driver turns them
+already: then 0), `touch` (`auto`, 1, 0), `blankseconds`,
+`blankplayingseconds`, `backlight` (`auto` or a folder). `~/.cache/fpcreader/`: each
 book's index and laid-out chapters (Epubunum's own caches - the second
 opening of a book skips the parse), its clip map (which clip reads which
 words), and copies of audio that a book keeps
 deflated (rare - EPUB audio is stored; one book's copies at a time).
+
+## The Pi Zero 2 W with the HyperPixel 4 (not yet tried)
+
+64-bit Raspberry Pi OS Lite (no desktop: SDL draws with its KMS/DRM
+driver). The same commands as above build it there; or the binary built on
+the Pi 5 (aarch64) copied with the book.
+
+In `/boot/firmware/config.txt`: I2C off (`#dtparam=i2c_arm=on`; the
+HyperPixel uses those pins) and at the end, under `[all]`:
+
+    dtoverlay=vc4-kms-dpi-hyperpixel4
+
+The overlay is left unturned: the panel is 480x800 upright and SDL draws it
+as it is, so the reader turns its own drawing - `rotate=90` or `270` in
+`[screen]` of `~/.config/fpcreader/fpcreader.ini` for landscape (which
+depends on how the case holds it: try one, then the other), 0 for
+portrait. The touches are turned with it (`touchrotate=same`). If the
+overlay's own `touchscreen-swapped-x-y` / `-inverted-` options are used
+instead, `touchrotate=0`.
+
+The backlight belongs to root; so the reader can put it out (the log says
+so when it cannot):
+
+    echo 'SUBSYSTEM=="backlight", RUN+="/bin/chgrp video /sys%p/brightness", RUN+="/bin/chmod g+w /sys%p/brightness"' | sudo tee /etc/udev/rules.d/90-backlight.rules
+    sudo reboot
+
+Run it from the Pi's console or over ssh (the user in the groups video,
+render and input - Raspberry Pi OS's first user is):
+
+    ./build/fpcReader -f /path/to/book.epub
+
+The log's lines to look at: `window: 480x800 pixels; video driver
+KMSDRM`, `touch: 1 touch device(s)`, `backlight: /sys/class/backlight/...`.
+
+The HyperPixel's backlight stays on after the Pi is shut down (Pimoroni:
+unplug it then).
+
+Sound: no audio HAT (the HyperPixel takes the GPIO) - a USB sound dongle
+(ALSA, nothing to set up) or Bluetooth, which on Lite wants PipeWire
+(`sudo apt install pipewire pipewire-pulse wireplumber libspa-0.2-bluetooth`,
+then `bluetoothctl`: `scan on`, `pair`, `trust`, `connect` the headphones'
+address). The Zero 2 W's Wi-Fi and Bluetooth share one radio.
 
 ## How it works
 
@@ -99,6 +202,10 @@ deflated (rare - EPUB audio is stored; one book's copies at a time).
   the .epub (mpv's stream callbacks + pread): nothing is unpacked.
 - `src/uSdl.pas` - the part of SDL2 / SDL2_ttf / SDL2_image used, loaded
   at run time.
+- `src/uBacklight.pas` - the backlight off and on (sysfs).
+- `src/uReaderTables.pas` - GENERATED by `tools/gen_tables.py` from
+  Epubunum's `reader-menu.json` and `reader-themes.json`: the menus' rows
+  and conditions, the themes' colours and marks.
 - `src/fpcReader.lpr` - the reader: the book, following the narration,
   keys, the contents, help, places.
 
@@ -117,6 +224,15 @@ with the words lit in step with the sound. Its first page was blank on a
 book's first opening (no place kept yet): the cover page drew its picture
 with `<svg>`, which lib/'s layout leaves out - 0.0.3 shows the book's cover
 there.
+
+0.0.10 in the workspace only (2026-12-09, before the Zero 2 W): the touch
+layout at 800x480 and 480x800, the drawing turned 90 / 270 on an upright
+480x800 screen with clicks mapped back (the menu, a speed, a word, play),
+the contents dragged and tapped, a flick, the screen put out and woken
+with a stand-in backlight folder (idle, the menu's Screen off, a media
+key in the dark, lit again after a SIGTERM) - x86-64, and the arm64 build
+under qemu. Not on a touch screen yet: SDL's real touches arrive as
+mouse events marked as touches, which is what was tried here.
 
 In the workspace (2026-12-08, before the Pi):
 

@@ -1,0 +1,263 @@
+# fpcReader's UI against Epubunum's ui-design.md
+
+The owner, 2026-12-09 01:18: "write a fpcReader version of ui-design.md"
+- "This will make it easier to sync the two Readers". Epubunum's
+`notes/ui-design.md` (its parts 1 - 4) is the readers' design; this note
+takes it SECTION BY SECTION, under the same numbers, and says for each
+how fpcReader stands. A change to either side: find the section here and
+bring it into step in the same delivery.
+
+Synced with: Epubunum at the submodule's commit of 2026-12-09
+(`notes/ui-design-1.md` - `-4.md`), `reader-menu.json` MENU REVISION 30,
+`reader-themes.json` THEME REVISION 4. The revisions are in
+`src/uReaderTables.pas` and the log's line "menus and themes: ...".
+
+Each rule here carries one of:
+
+- **SAME** - as Epubunum's rule; BUILT with the fpcReader version.
+- **DIFFERS** - fpcReader does otherwise, and why (an owner's word, or
+  the machine).
+- **NOT YET** - Epubunum's rule, not in fpcReader yet.
+- **NOT HERE** - cannot apply (no such thing on a Pi).
+- **OWN** - fpcReader's alone (no Epubunum section); with Epubunum's
+  marks: DECIDED, BUILT, PROPOSED, OPEN.
+
+"Seen" means the owner ran it; otherwise it has run only in the cloud
+workspace (Xvfb, x86-64 and arm64 under qemu).
+
+## ONE DEFINITION: the tables come from Epubunum
+
+**SAME** (0.0.14): `tools/gen_tables.py` reads Epubunum's
+`notes/reader-menu.json` and `notes/reader-themes.json` (from the
+submodule, `external/Epubunum`) and writes `src/uReaderTables.pas` - the
+rows, their words, their conditions, each menu's order, every submenu,
+every theme's colours and marks. Nothing of them is typed into
+fpcReader. When Epubunum's tables change (a new revision):
+
+    cd /home/simon/src/fpcReader
+    git submodule update --remote external/Epubunum
+    python3 tools/gen_tables.py
+    ./build.sh
+
+then this note's "Synced with" and the sections the change touches.
+
+## 1. The libraries - NOT YET
+
+fpcReader opens one book file (the command line, else the last one
+read). The library (Downloaded, Cached, BookManager, a web library) is
+its step 3 (CLAUDE.md NEXT).
+
+## 2. What a reader checks before it shows a book - NOT YET
+
+lib/ reads the book (an index kept for the next opening); none of the
+section's checks (a book's rights, its parts present) are made here yet.
+
+## 3. The library screen - NOT YET
+
+With 1. Until then the menus are in state 3 only (a book open).
+
+## 3b / 3b2. The look; themes
+
+- **SAME** (0.0.14): the nine themes of `reader-themes.json` (Light,
+  Dark, Sepia, Black, High contrast, E-ink light, E-ink dark, Colour
+  e-ink, Colour e-ink dark), their roles' colours and their marks: the
+  word - fill, box (a frame in the text's colour), fill + box; the
+  sentence - fill, underline (in the text's colour), none. Settings >
+  Look and Feel > Theme steps them (Left / Right; chosen: the next).
+- **SAME**: the first start's theme is DARK (the owner 2026-12-09 01:20:
+  "default to dark theme"). 0.0.13's and earlier's numbered themes start
+  on Dark too. Kept by name: `[view] theme=Dark`.
+- **NOT YET**: System, User-Defined, Modify Theme Colours.
+- **NOT HERE**: Screen preview (a debug aid of the Delphi reader).
+- **OWN** (BUILT 0.0.14): two colours no role names - the foot's strip
+  (the page 7 % of the way to the text) and the foot's words (60 %).
+  PROPOSED: roles for them in Epubunum's table, if the Delphi reader has
+  the same need.
+- **OWN** (a note, 2026-12-09 01:21 - the owner: dark "will also help
+  with battery on Zero 2W"): the HyperPixel 4 is an LCD - its backlight
+  draws the same whatever the colours, so Dark saves little there (it
+  would on an OLED). What saves the battery is the backlight put out
+  (OWN, "The HyperPixel" below).
+
+## 3a. Opening a book - DIFFERS (in part)
+
+A first open shows a box (a title, the book, the step, a bar that creeps
+within a step - as the Delphi reader's uProgressFrame; 0.0.5); its box
+the menu's colour, its bar the accent (0.0.14). The book opens at its
+kept place, the word lit; Space plays from it (0.0.8). The section's
+other rules (the narration's start for a first opening, ...) are NOT YET
+checked against fpcReader.
+
+## 3c0. The page's foot - DIFFERS
+
+Epubunum: the title and authors at the left, the percentage in the
+middle, the time at the right on a TV. fpcReader: the title and the
+chapter at the left; at the right play state, speed and the percentage;
+with a keyboard "Space: play   H: keys" (0.0.8 - the owner: "no control
+by keyboard I can see other than space"). The touch layout's foot is a
+finger tall with the menu button (left) and play / pause (right). OPEN:
+whether fpcReader's foot follows 3c0.
+
+## 3c. The page with a pad or a remote; the keyboard - DIFFERS
+
+THE OWNER CHOSE (2026-12-09, asked at 01:0x): fpcReader keeps its own
+keys for now; the menus, the themes and the highlighting follow
+Epubunum. So, against Epubunum's keyboard table:
+
+| | Epubunum | fpcReader |
+|---|---|---|
+| Space / Enter | Enter = A: play / pause | Space play / pause; Enter plays from the top of the page |
+| Left / Right | the sentence before / after | the clip before / after (twice Left: one more back) |
+| Up / Down | the paragraph before / after | scroll |
+| Esc | the menu (in a menu: back) | leaves full screen; in a menu: back (SAME) |
+| Backspace | the library (in a menu: back) | in a menu: back (SAME) |
+| Page Up / Down | the chapter before / after | a page; at a chapter's end the next |
+| Home / End | the book's start / Contents | the chapter's top / bottom |
+| letters | none ("no other bindings") | M the menu, C contents, T theme, G back to the reading, H help, F full screen, Q quit, - = speed, Ctrl - = text size, [ ] chapters |
+| a click on a word | nothing (stray clicks) | plays from it (a finger too: the Zero's way in) |
+| the mouse in a menu | left chooses, right is back | SAME (0.0.14) |
+| the wheel while playing | nothing | scrolls (the reading followed again by G or the foot) |
+
+NOT YET: a pad (none on the Pi so far).
+
+## 3d. The control method - DIFFERS (in part)
+
+The menu's foot names the keys with a keyboard ("Enter: choose   Left /
+Right: change   Esc: back") and nothing with a finger - but the method is
+the LAYOUT (a touch screen found, or `--touch`), not the last input.
+Controls (Settings > Controls) is fpcReader's help list - the keys, or
+what a finger does - with no picture (Epubunum's Controls page: a
+picture above the rows).
+
+## 3e. What a reader remembers between runs - DIFFERS (in part)
+
+Kept in `~/.config/fpcreader/fpcreader.ini`:
+
+| Epubunum | fpcReader | Default |
+|---|---|---|
+| `dark` / the theme | `[view] theme` (its name) | Dark |
+| `textSize` | `[view] fontpx` | the screen's own (a touch screen: twice) |
+| `speed` | `[play] speed` | 1.0 |
+| `highlight`, `highlightTrailing`, `highlightWord` | `[view] highlight`, `highlightTrailing`, `highlightWord` (SAME names) | sentence; whole; the word on - SAME |
+| each book's place (`recent`) | `[places]` the word, per book file | the top of its first page |
+| NOT remembered: the book open | DIFFERS: `[book] last` is opened when none is named (no library yet) | - |
+| - | OWN: `[play] keepalive`, `keepaliveseconds`; `[screen]` rotate, touchrotate, touch, blankseconds, blankplayingseconds, backlight | README |
+
+## 4. An empty library says why - NOT YET
+
+## 5. Pairing with BookManager - NOT YET
+
+Link-protocol.md; fpcBookManager is the server (CLAUDE.md NEXT).
+
+## 6. The menus - SAME (0.0.14), but for what is noted
+
+- **One definition** - SAME: `reader-menu.json` (revision 30) through
+  `src/uReaderTables.pas`; nothing typed in.
+- **State 3 only** (a book open) - there is no library yet.
+- **Conditions, as fpcReader meets them**: finger - the touch layout
+  (the HyperPixel); touch (a phone / TV build), tv, book, folders,
+  library, debug - never; not_ios - always; page - always.
+- **No faded rows** - SAME: a row fpcReader cannot do is left out, and a
+  submenu with no rows. BUILT: Back to the book (finger), Contents,
+  Reading > (Speed - a book with sound -, Text size), Highlighting >
+  (Highlight, Highlight type, Highlight word), Settings > (Look and Feel
+  > Theme; Controls), About, Exit. LEFT OUT (NOT YET): Reading mode,
+  Library, Download book, Font, Modify Theme Colours, Play (a TV's).
+- **The page's menu headed with the book's title**, cut at its subtitle
+  when too long (": ", " - ", " (", " [") - SAME. A submenu headed with
+  its row's words - SAME; its row shows ">".
+- **Submenus are a stack** - SAME: Back (Esc, Backspace, a right click,
+  a tap beside the box) shows the menu it came from, on its row; the
+  page's menu closes. M closes everything (the Menu key's rule). A menu
+  opened anew starts at its first row.
+- **A row's page comes back to its caller** - SAME: Contents, Controls
+  and About opened from the menu go back to it; a chapter chosen in
+  Contents closes everything.
+- **Value rows** - SAME: Left / Right step; chosen (Enter, a click): the
+  next. OWN (BUILT 0.0.14): a tap on the value's left side steps it down
+  (a finger has no Left), the value drawn "< 1.0x >".
+- **A key pressed in a menu never reaches the page** - SAME.
+- **The box's width** - OWN (the owner 2026-12-09 01:23: "60-80% width
+  menus when required"; BUILT 0.0.14): every box - the menu, Contents,
+  Controls, About - at least 60 % of the screen's width, wider as its
+  content needs, at most 80 %. Epubunum: a box 60 % at least (1, 3a)
+  and 80 % (the Controls page); PROPOSED for Epubunum: the same rule
+  for its menus, so the readers match.
+- **Rows a finger tall** in the touch layout (four fifths of the foot's
+  height) - OWN.
+- **The boxes' and the foot's size is the screen's** - OWN (BUILT 0.0.15;
+  0.0.14 on the Pi 5 at text 56: the menu grew with the book's text and
+  its hints were cut): the menus, Contents, Controls, About, the foot and
+  the toasts take their size from the screen (its short side / 40), never
+  from Text size. A touch screen - a small one in the hand - 3/40 of its
+  short side, as its text starts: 36 px on the HyperPixel, a menu's words
+  27 px (about 2.9 mm), the page's menu's seven rows filling its 480
+  (0.0.17; 0.0.15 - 16's / 20 made them 2 mm - the owner 01:35: "This
+  menu will not be legible on a 4 inch screen"). `[screen] uipx` sets it
+  by hand. OPEN: the same in the Delphi reader?
+- **About** - DIFFERS: a box (the version, the build, the tables'
+  revisions, the licences); not Epubunum's rows (Build, Licences) nor
+  its developer mode (seven presses).
+- **0.0.10's grid menu is gone** (Back / Play / Next, speed, text,
+  theme, chapters, Contents, Follow, Screen off, Quit - fpcReader's own
+  before it followed Epubunum). What it had that the table has not:
+  Screen off and the clips / chapters by finger. PROPOSED: a "Screen
+  off" row in Epubunum's table (a finger's, or fpcReader's condition) -
+  a reader on a battery wants it; until then the screen goes out by
+  itself (below).
+
+## 6b. Reading modes - NOT YET
+
+Normal, Learning, Bedtime, Recall: the Reading mode row is left out.
+
+## Highlighting - SAME (0.0.14), as Epubunum's rows say
+
+Epubunum names it in its menu (Highlighting > Highlight - Word, Phrase
+or Sentence; Highlight type - All or Trailing; Highlight word - On) and
+3e (sentence; whole; the word on). In fpcReader:
+
+- **Sentence** (the default): from the word after one that ends a
+  sentence to the word that ends one - lib/'s `EpubEndsSentence` (. ! ?
+  before closing quotes, not Mr. / Dr. / an initial); a paragraph's end
+  ends one too (the layout's block); at most 600 words each way. The
+  same on a book timed by the word (EpubBuilder's) and by the sentence.
+- **Phrase**: the clip being read (the book's own SMIL par).
+- **Word**: the word alone.
+- **Trailing**: the band only up to the word read. **Highlight word Off**:
+  the band without the word in its own colour.
+- The kept place (paused, a book opened) is lit the same way.
+- Drawn as the theme's marks (3b2). Sentence finding is OWN - Epubunum's
+  notes do not say how; OPEN: whether the Delphi reader finds sentences
+  the same way (to compare).
+
+## The HyperPixel (the Zero 2 W) - OWN
+
+The text starts at 3/40 of the short side: 36 px on the HyperPixel (235
+ppi - 3.9 mm; 0.0.10 - 0.0.15: 24 px, 2.6 mm - the owner 01:33: "the
+text font will have to be very large anyway"; BUILT 0.0.16).
+BUILT 0.0.10 (not seen; the Zero arrives 2026-12-09): the screen turned
+by the reader (`rotate`), the touch layout (a finger-tall foot with the
+menu and play / pause, a tap on a word plays, drag and flick), the
+backlight put out after `blankseconds` (120) idle while not playing and
+never while playing (`blankplayingseconds=0`), the first tap only wakes
+it, a headset's keys work in the dark. README "The Pi Zero 2 W".
+
+## 7. Where each reader stands
+
+fpcReader 0.0.15 (2026-12-09): the menus and the themes of revisions 30
+and 4; Highlighting - SEEN on the Pi 5 (0.0.14, 01:29: the Reading
+submenu, the sentence lit). The page's margins: a fiftieth of the width a
+side, whatever the text's size (0.0.15).
+OWED, in Epubunum's order: the library (1, 3, 4), the checks (2),
+pairing (5), Reading modes (6b), System / User-Defined themes and Modify
+Theme Colours (3b2), the foot (3c0, OPEN), the keyboard table (3c,
+DIFFERS by the owner's choice), Font, About's rows.
+
+## 8. Not decided (fpcReader's)
+
+- Whether the keys and a click on a word follow Epubunum's 3c later.
+- Whether the foot follows 3c0.
+- Screen off as a menu row (Epubunum's table).
+- The box widths' rule for Epubunum's readers too.
+
+## 9. BookManager's own window - NOT HERE

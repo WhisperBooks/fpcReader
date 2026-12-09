@@ -34,6 +34,9 @@ const
   SDL_BLENDMODE_BLEND = 1;
 
   SDL_PIXELFORMAT_RGB24 = $17101803;
+  SDL_PIXELFORMAT_ARGB8888 = $16362004;
+  SDL_TEXTUREACCESS_TARGET = 2;
+  SDL_FLIP_NONE = 0;
 
   SDL_QUITEV = $100;
   SDL_WINDOWEVENT = $200;
@@ -52,6 +55,7 @@ const
   SDL_WINDOWEVENT_SIZE_CHANGED = 6;
 
   SDL_BUTTON_LEFT = 1;
+  SDL_BUTTON_RIGHT = 3;
   SDL_TOUCH_MOUSEID = $FFFFFFFF;
 
   KMOD_SHIFT = $0003;
@@ -72,6 +76,7 @@ const
   SDLK_LEFTBRACKET = 91;
   SDLK_RIGHTBRACKET = 93;
   SDLK_c = 99;
+  SDLK_m = 109;
   SDLK_f = 102;
   SDLK_h = 104;
   SDLK_q = 113;
@@ -116,6 +121,11 @@ type
     x, y, w, h: Integer;
   end;
   PSDL_Rect = ^TSDL_Rect;
+
+  TSDL_Point = record
+    x, y: Integer;
+  end;
+  PSDL_Point = ^TSDL_Point;
 
   TSDL_Keysym = record
     scancode: Integer;
@@ -196,6 +206,12 @@ var
   SDL_RenderClear: function(renderer: PSDL_Renderer): Integer; cdecl;
   SDL_RenderFillRect: function(renderer: PSDL_Renderer; rect: PSDL_Rect): Integer; cdecl;
   SDL_RenderCopy: function(renderer: PSDL_Renderer; texture: PSDL_Texture; src, dst: PSDL_Rect): Integer; cdecl;
+  SDL_RenderCopyEx: function(renderer: PSDL_Renderer; texture: PSDL_Texture; src, dst: PSDL_Rect; angle: Double;
+    center: PSDL_Point; flip: Integer): Integer; cdecl;
+  SDL_CreateTexture: function(renderer: PSDL_Renderer; format: UInt32; access, w, h: Integer): PSDL_Texture; cdecl;
+  SDL_SetRenderTarget: function(renderer: PSDL_Renderer; texture: PSDL_Texture): Integer; cdecl;
+  SDL_RenderTargetSupported: function(renderer: PSDL_Renderer): Integer; cdecl;
+  SDL_GetNumTouchDevices: function: Integer; cdecl;
   SDL_RenderPresent: procedure(renderer: PSDL_Renderer); cdecl;
   SDL_RenderReadPixels: function(renderer: PSDL_Renderer; rect: PSDL_Rect; format: UInt32; pixels: Pointer;
     pitch: Integer): Integer; cdecl;
@@ -305,6 +321,11 @@ begin
   Get(LibSdl, 'SDL_RenderClear', SDL_RenderClear);
   Get(LibSdl, 'SDL_RenderFillRect', SDL_RenderFillRect);
   Get(LibSdl, 'SDL_RenderCopy', SDL_RenderCopy);
+  Get(LibSdl, 'SDL_RenderCopyEx', SDL_RenderCopyEx);
+  Get(LibSdl, 'SDL_CreateTexture', SDL_CreateTexture);
+  Get(LibSdl, 'SDL_SetRenderTarget', SDL_SetRenderTarget);
+  Get(LibSdl, 'SDL_RenderTargetSupported', SDL_RenderTargetSupported);
+  Get(LibSdl, 'SDL_GetNumTouchDevices', SDL_GetNumTouchDevices);
   Get(LibSdl, 'SDL_RenderPresent', SDL_RenderPresent);
   Get(LibSdl, 'SDL_RenderReadPixels', SDL_RenderReadPixels);
   Get(LibSdl, 'SDL_CreateTextureFromSurface', SDL_CreateTextureFromSurface);

@@ -31,7 +31,8 @@ This file keeps what a session needs that the README does not.
 - Raspberry Pi Zero 2 W (512 MB) with a Pimoroni HyperPixel 4 (800x480,
   4", capacitive touch, DPI - takes nearly all GPIO: no DAC HAT, so sound
   by Bluetooth or a USB dongle on its one USB port; its Wi-Fi and
-  Bluetooth share one 2.4 GHz radio). Arrives 2026-12-09. The same
+  Bluetooth share one 2.4 GHz radio). Arrives 2026-12-09 about 12:40
+  (the owner 00:42: "about 12 hours"). The same
   aarch64 binary, built on the Pi 5. Probably Pi OS Lite: SDL2's
   KMS/DRM driver, no desktop.
 
@@ -51,6 +52,26 @@ This file keeps what a session needs that the README does not.
 - cthreads first in the program's uses.
 - Big key codes (SDLK_RIGHT = $4000004F) are never in a Pascal set
   (`Sym in [...]` holds 0..255 only).
+- FPC 3.2.2 -O2 MISCOMPILED a nested `Max(a, Min(b, Max(c, d)))` in a
+  method (0.0.10's LayoutMenu, x86-64: BtnW came out 0, -O1 right; a small
+  program alone did not show it). Sizes are worked out step by step with
+  ifs; a layout that looks wrong: log its numbers first.
+- THE UI FOLLOWS EPUBUNUM'S notes/ui-design.md (the owner 2026-12-09
+  01:05; keys excepted, his choice): the menus' rows / conditions / order
+  and the themes are GENERATED - src/uReaderTables.pas by
+  tools/gen_tables.py from external/Epubunum/notes/reader-menu.json and
+  reader-themes.json; never typed in, never edited by hand. A row this
+  reader cannot do is left out (RowCanDo - "no faded rows"); one it
+  can do is added there and to RowValue / RowStep / RowChoose.
+- notes/ui-design.md (fpcReader's, the owner 01:18 "makes it easier to
+  sync the two Readers") takes Epubunum's sections by their numbers -
+  SAME / DIFFERS / NOT YET / NOT HERE / OWN. Every UI change brings it
+  into step in the same delivery, and its "Synced with" line when
+  Epubunum's tables or notes move.
+- Everything is drawn in the drawing's own pixels (FOutW x FOutH); turned,
+  into FCanvas, copied turned in EndFrame. Events go through MapPoint
+  (the window's fraction, turned back). Draw between BeginFrame and
+  EndFrame; SDL_RenderPresent only in EndFrame.
 
 ## Seen on the Pi 5
 
@@ -127,6 +148,90 @@ This file keeps what a session needs that the README does not.
   bindings + an output + time-stretch. Kept mpv; only if the other
   readers' behaviour is needed somewhere mpv cannot be tuned.
 
+- 0.0.10 (2026-12-09 00:3x - 00:5x, before the Zero 2 W): THE HYPERPIXEL
+  STEP, seen in the workspace only. --rotate / [screen] rotate (SDL's
+  KMS/DRM driver does not turn: the panel is 480x800 upright; the page is
+  drawn into a target texture and copied turned), touchrotate (same / a
+  number: the touches' own when the overlay turns them). TOUCH: found by
+  SDL_GetNumTouchDevices (or touch=1, --touch): the bar a finger tall
+  (FTouchPx = an eighth of the short side, 60 px on 480) with the menu
+  (left) and play / pause (right) drawn as shapes; the MENU (M, 5 x 3:
+  Back Play Next / Slower speed Faster / Text- Text+ Theme / <Chapter
+  Contents Chapter> / Follow, Screen off, Quit - speed, size, theme and
+  clips keep it open); a flick goes on (speed over the last moves, up to
+  two screens); the contents dragged a row at a time, rows a finger tall;
+  touch help on the first run; text 24 px by default (Min / 20). THE
+  SCREEN PUT OUT (uBacklight: /sys/class/backlight/*/brightness, 0 and
+  the level it had): blankseconds 120 idle while not playing,
+  blankplayingseconds 0 (never while playing; idle counted from the end),
+  Screen off in the menu (no backlight: drawn black). The first press only
+  wakes it (FSwallow); media keys work dark and leave it dark; restored in
+  the destructor (SDL turns SIGTERM / SIGINT into a quit). Not writable:
+  the log gives the udev rule (README). Seen: x86-64 and arm64 (qemu),
+  800x480, 480x800 turned 90 / 270, clicks mapped, the fake backlight
+  folder - NOT on a touch screen, NOT on KMS/DRM.
+
+- 0.0.11 (00:57, the owner: "The text is only using the middle 50-60% of
+  the screen" - build not asked; uPage capped every line at 34 ems since
+  0.0.1, half a 1920 screen at 27 px): the lines the whole width less the
+  margins by default; W steps 0 -> 60 -> 45 -> 34 ems -> 0 (TPageView.
+  SetColumnEm, [view] columnem, written back). Seen at 1920x1080 in the
+  workspace.
+- 0.0.12 (01:01, the owner: "All W does is go to next word" - 0.0.10's
+  W did nothing (the reading went on), 11's showed "Lines: ..." - so which
+  build ran is asked; "The reader should naturally flow to width"): no
+  width setting, no W - the text is the view's width less the margins
+  (uPage Relayout), columnem deleted from the ini. Zip 12 carries every
+  file changed since 10, so it goes on top of 10 or 11.
+- 0.0.13 (01:03, the owner: "Oops, yeah, missed a build - add build # to
+  caption"): the window's caption is "<title> - fpcReader 0.0.N" (and
+  "fpcReader 0.0.N" while opening). Full screen / KMS-DRM shows no
+  caption: the log's first line and H's help title still say it.
+- 0.0.14 (01:05 - 01:3x, the owner: "We should have sentence highlighting
+  and the menus should follow the style guidelines set out in
+  notes/ui-design.md in https://github.com/WhisperBooks/Epubunum"; asked
+  how far: "Menus, themes, highlight" - the keys stay; then "write a
+  fpcReader version of ui-design.md", "default to dark theme", "60-80%
+  width menus when required"): Epubunum's menu (revision 30) and its nine
+  themes (revision 4) generated into uReaderTables; the menu a stack of
+  boxes (TMenuLevel), headed with the book (cut at a subtitle) or the
+  submenu's row; value rows "< v >"; Esc / Backspace / right click / a
+  tap beside: back; M closes all; Contents, Controls (the help) and About
+  go back to their menu. HIGHLIGHTING: Highlight Word / Phrase / Sentence
+  (default Sentence - SentenceOf: lib/'s EpubEndsSentence and the
+  layout's block, 600 words each way, cached), Trailing, Highlight word;
+  the themes' marks (fill / box / fillBox; fill / underline / none) in
+  uPage. Dark by default (0.0.13's numbers too). Boxes 60 - 80 % of the
+  width (BoxWidth). notes/ui-design.md written. 0.0.10's grid menu gone
+  (Screen off by the menu with it - PROPOSED as an Epubunum row). Seen:
+  x86-64 and arm64 (qemu) in the workspace - not on the Pi.
+- 0.0.14 SEEN on the Pi 5 (01:29 - 01:31, screenshots over VNC, a
+  1280x800 window, The Stars My Destination): the caption "fpcReader
+  0.0.14", Dark, the Reading submenu, the SENTENCE lit with its word.
+  At text 56 the menu and the foot had grown with the text (their sizes
+  came from FFontPx) and its hints were cut; the owner: "Looks narrower
+  at high font sizes" - uPage's margins were 1.1 em a side (62 px at 56).
+- 0.0.15: FUiPx - the foot, the menus, the boxes, the toasts and the
+  touch sizes from the screen (Min(W, H) / 40, a touch screen / 20, 18 -
+  64 px), never the text's size; uPage's margins a fiftieth of the view's
+  width a side (12 px at least). Seen at text 56 and 20, 1280x800, in the
+  workspace.
+- 0.0.16 (01:33, the owner on Pimoroni's page: "the text font will have
+  to be very large anyway" - 800x480, 4.0", about 235 ppi, 86.4 x 51.8
+  mm): a touch screen's first text size 3/40 of its short side (36 px on
+  480, 3.9 mm; was / 20 = 24 px, 2.6 mm), up to 96. The backlight stays
+  on after the Pi shuts down (Pimoroni: unplug) - README.
+- 0.0.17 (01:35, the owner with a 1080p screenshot of the Reading menu:
+  "This menu will not be legible on a 4 inch screen" - the touch
+  layout's FUiPx was Min / 20 = 24, a menu's words 19 px, 2 mm): on a
+  touch screen FUiPx = 3/40 of the short side (36 on 480, as the text
+  starts), the menu's words FUiPx * 0.75 (27 px), rows Px * 1.9 (a
+  finger's at least), the title Px * 2 - the page's 7 rows fit 480;
+  FTouchPx = Min / 8 or FUiPx * 1.5; [screen] uipx (0 = auto) by hand.
+  DrawText's cut always ends in "..." (it could stop with the dots taken
+  off - "Sub-Sub-Librari" in Contents). Seen at the HyperPixel's 800x480
+  turned, in the workspace.
+
 ## Known, to do
 
 - Gapless (0.0.6): when a file is loaded, the next audio file (from its
@@ -163,51 +268,78 @@ This file keeps what a session needs that the README does not.
 - The IDPF samples (github.com/IDPF/epub3-samples, 30/moby-dick-mo,
   30/childrens-literature) - packed with `zip -X0 mimetype` first.
 
-## Session handover (2026-12-09 00:3x, after fpcReader 09) - READ THIS FIRST
+## Session handover (2026-12-09 01:3x, after fpcReader 17) - READ THIS FIRST
 
-The first session (2026-12-08 21:28 - 2026-12-09 00:3x) asked "could we
-make a version of the reader that plays on a Pi via FPC?" and built it:
-zips fpcReader 01 - 09, Epubunum 761 and 762.
+Session 1 (2026-12-08 21:28 - 2026-12-09 00:3x) built fpcReader 01 - 09,
+Epubunum 761 and 762. Session 2 (00:36 - 00:5x, the owner: "continue")
+built 10, the HyperPixel step, before the Zero 2 W came - the owner:
+"While your progress will be used the Zero 2W doesn't arrive for about 12
+hours", then "OK good".
 
 WHERE IT STANDS
-- fpcReader 0.0.9 delivered (09 on top of 08). Seen on the Pi 5 up to
-  0.0.7 / 0.0.8 (the owner pushes from the Pi: `/home/simon/src/fpcReader`,
-  Epubunum as the submodule external/Epubunum, at 762).
-- Epubunum: 761 (two first-open speedups) and 762 (the first open on
-  every core) - both {$ifdef FPC} only, Delphi unchanged; pushed. Next
-  Epubunum zip: 763. Epubunum's own rules (its CLAUDE.md): EpubUnum-NN-
-  topic.zip, the PACKAGE REBUILD banner when lib/ changes, uVersion and
-  "Last number used" each zip, the zip before's section to
-  archive/CLAUDE.025, pasdoc_check / project_check, no unzip commands.
-  The owner: "Any modifications to EpubEnum must not break existing
-  readers so #ifdef fpc them" and "If the speedups help Delphi make a
-  note" (both noted there).
+- fpcReader 0.0.10 delivered (10 on top of 09: src/fpcReader.lpr,
+  src/uSdl.pas, src/uBacklight.pas (new), README.md, CLAUDE.md), then
+  0.0.11 (11 on top of 10: src/fpcReader.lpr, src/uPage.pas,
+  src/uSdl.pas, README.md, CLAUDE.md - the line width), then 0.0.12
+  (the same files: the text simply flows to the width; no W), then
+  0.0.13 (13 on top of 12: src/fpcReader.lpr, CLAUDE.md - the build in
+  the window's caption), then 0.0.14 (14 on top of 13: src/fpcReader.lpr,
+  src/uPage.pas, src/uSdl.pas, src/uReaderTables.pas (new, generated),
+  tools/gen_tables.py (new), notes/ui-design.md (new), README.md,
+  CLAUDE.md - Epubunum's menus and themes, Highlighting), then 0.0.15
+  (15 on top of 14: src/fpcReader.lpr, src/uPage.pas, notes/ui-design.md,
+  CLAUDE.md - the menus' and foot's size from the screen, the margins
+  from the width), then 0.0.16 (16 on top of 15: src/fpcReader.lpr,
+  README.md, notes/ui-design.md, CLAUDE.md - a touch screen's text 36 px
+  at first), then 0.0.17 (17 on top of 16: src/fpcReader.lpr, README.md,
+  notes/ui-design.md, CLAUDE.md - a touch screen's menus as large as its
+  text, uipx, "..." always). 0.0.14 seen on the Pi 5 (01:29 - 01:31). Seen on the Pi 5
+  up to 0.0.10 (the owner 00:59: 0.0.9 and 0.0.10 both ran, the lines
+  in the middle half on both; "about to do 11") - nothing else reported
+  from them yet.
+- Epubunum at 762 (unchanged). Next Epubunum zip: 763. Epubunum's own
+  rules (its CLAUDE.md): EpubUnum-NN-topic.zip, the PACKAGE REBUILD banner
+  when lib/ changes, uVersion and "Last number used" each zip, the zip
+  before's section to archive/CLAUDE.025, pasdoc_check / project_check, no
+  unzip commands. The owner: "Any modifications to EpubEnum must not break
+  existing readers so #ifdef fpc them" and "If the speedups help Delphi
+  make a note".
 - Open: the play / pause lag over Bluetooth (asked: which control, how
-  long, HDMI too) and 0.0.9's keep-alive on the owner's receiver.
+  long, HDMI too); 0.0.9's keep-alive on the owner's receiver.
 
-NEXT (the owner's order, 2026-12-08 / 09)
-1. THE PI ZERO 2 W + HYPERPIXEL 4 - arrives 2026-12-09 afternoon. 64-bit
-   Raspberry Pi OS (Lite likely: SDL2's KMS/DRM driver, no desktop); the
-   same aarch64 binary built on the Pi 5. To do: the HyperPixel's
-   overlay (`dtoverlay=vc4-kms-dpi-hyperpixel4`, I2C off - Pimoroni's
-   page); TOUCH (SDL turns taps and drags into mouse events already:
-   click a word, drag to scroll work; a play button, a flick, a rotated
-   screen's touches); the BACKLIGHT on / off only (blank when idle -
-   /sys/class/backlight, permissions); Bluetooth sound (no DAC: the
-   HyperPixel takes the GPIO; Wi-Fi and Bluetooth share one 2.4 GHz
-   radio); 512 MB (a long document is laid out whole when shown - lay
-   out near the screen first, as TEpubView does, if it is slow there).
-2. Later: the library (a book list), BookManager / the link
+NEXT
+1. The Pi 5 first, if the owner likes: 0.0.10 with --touch (the mouse as
+   a finger), M, --rotate 90 on the monitor - nothing should change
+   without them (the keyboard layout, the bar's click plays).
+2. THE ZERO 2 W + HYPERPIXEL 4 (README "The Pi Zero 2 W"): ask for the
+   log's lines - `window: ... video driver KMSDRM`, `touch: N touch
+   device(s)`, `backlight: ...` or why not, `size: ... turned N`.
+   Not known until then: whether SDL's evdev finds the Goodix touch
+   (input group), whether its touches land where drawn (else touchrotate,
+   or the overlay's touchscreen options), the backlight's sysfs name and
+   whether the udev rule takes, the GLES renderer's speed with the turned
+   canvas, a long document's layout time on the Zero (512 MB: lay out
+   near the screen first, as TEpubView does, if slow), sound (USB dongle
+   or Bluetooth through PipeWire on Lite - instructions not tried).
+3. Later: the library (a book list), BookManager / the link
    (Epubunum's notes/Link-protocol.md; fpcBookManager is the server).
 - NOT: the Pi Zero W (no 32-bit build).
 
 HOW IT WAS TESTED HERE (the cloud workspace; rebuild it as needed)
 - fpc 3.2.2 from apt; SDL2 / SDL2_ttf / SDL2_image / libmpv2 / fonts /
-  xvfb / xdotool / imagemagick from apt. Epubunum cloned beside, linked
-  as external/Epubunum. Build: the fpc line in README.
+  xvfb / xdotool / imagemagick / x11-apps from apt. Epubunum cloned
+  beside, linked as external/Epubunum. Build: the fpc line in README.
 - Screens: `xvfb-run -a -s "-screen 0 1280x800x24" build/fpcReader
-  --ao null --screenshot F.ppm --after S book.epub`; key scenarios with
-  Xvfb :N + xdotool key/mousemove/click + `xwd -root | convert`.
+  --ao null --screenshot F.ppm --after S book.epub`; key and tap scenarios
+  with Xvfb :N + xdotool key / mousemove / click / mousedown / mouseup +
+  `xwd -root | convert` (a script reading steps from stdin; HOME set to a
+  fresh folder with an ini holding [view] keysshown=1). An upright
+  480x800 Xvfb screen + --size 480x800 --rotate 90 is the HyperPixel's
+  case; a physical point for logical (x, y) at 90 is (479 - y, x).
+  xdotool's mousemove is a mouse moving: it wakes a dark screen before a
+  click can (move first, wait, then click to try the touch case).
+- Backlight: a folder with brightness and max_brightness (1 each),
+  --backlight DIR, [screen] blankseconds=3 in the ini.
 - ARM64: `debootstrap --arch=arm64 --variant=minbase --include=fpc,
   libsdl2-2.0-0,libsdl2-ttf-2.0-0,libsdl2-image-2.0-0,libmpv2,
   fonts-dejavu-core,fonts-dejavu-extra,xvfb,xauth trixie /srv/a64
@@ -215,9 +347,11 @@ HOW IT WAS TESTED HERE (the cloud workspace; rebuild it as needed)
   package - fpc and the libraries work); qemu-user-static; binfmt LOST
   BETWEEN COMMANDS: `mount -t binfmt_misc binfmt_misc
   /proc/sys/fs/binfmt_misc; cat /usr/lib/binfmt.d/qemu-aarch64.conf >
-  /proc/sys/fs/binfmt_misc/register`; bind proc, sys, dev, dev/pts;
-  chroot. ~10x slower: never for timings. mpv there is v0.40.0 (the
-  Pi's).
+  /proc/sys/fs/binfmt_misc/register`; bind proc, sys, dev, dev/pts, and
+  the host's /tmp/.X11-unix (the host's Xvfb and xdotool drive the
+  chroot's program); chroot; mkdir build first (build.sh does). The link
+  warns "crtbegin.o not found" (no gcc there) - harmless. ~10x slower:
+  never for timings; wait 20 s for a window. mpv there is v0.40.0.
 - Books: the IDPF samples (github.com/IDPF/epub3-samples: 30/moby-dick-mo,
   30/childrens-literature; pack: `zip -X0 x.epub mimetype` then the
   rest); EpubConsole --clip-timings and --overlay ... --audio A --audio B
@@ -227,4 +361,3 @@ HOW IT WAS TESTED HERE (the cloud workspace; rebuild it as needed)
 - Same-result checks for lib/: SaveIndex bytes against the old lib's,
   clock values old vs new; Delphi's view of a unit = its {$ifdef FPC}
   branches taken out, nesting followed (a small Python script), diffed.
-

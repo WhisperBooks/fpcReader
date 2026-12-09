@@ -19,13 +19,19 @@ interface
 
 uses
   SysUtils, Classes, Math,
-  uSdl, Epub.Css, Epub.Layout;
+  uSdl, uReaderTables, Epub.Css, Epub.Layout;
 
 type
-  { Colours of a theme ($RRGGBB). }
+  { Colours of a theme ($RRGGBB): Epubunum's themes (reader-themes.json,
+    uReaderTables) by role, and two this reader works out - Dim (the foot's
+    words) and Bar (the foot's strip). }
   TTheme = record
     Name: string;
-    Bg, Fg, Dim, Mark, MarkUnit, Link, Bar: Cardinal;
+    Bg, Fg, Dim, Mark, MarkUnit, Link, Bar: Cardinal;   // page, text, -, wordLit, sentenceLit, link, -
+    Menu, MenuChosen, Accent: Cardinal;
+    Dark: Boolean;
+    WordMark: TWordMark;
+    SentenceMark: TSentenceMark;
   end;
 
   { The fonts: a serif family for the text, sans for the screens, mono. }
@@ -116,7 +122,8 @@ type
     function FontFor(const ARun: TEpubRun; out ARise: Integer): PTTF_Font;
     function LineAt(AY: Integer): Integer;
     function SpanOf(ABlock, AWord: Integer; out AStart, ALen: Integer): Boolean;
-    procedure WordRects(AWord: Integer; ACore: Boolean; AColor: Cardinal);
+    procedure WordRects(AWord: Integer; ACore: Boolean; AColor: Cardinal; AMark: TWordMark = wmFill);
+    procedure FrameRgb(AColor: Cardinal; X, Y, W, H, AThick: Integer);
     procedure FillRgb(AColor: Cardinal; X, Y, W, H: Integer);
     function TextWidth(AFont: PTTF_Font; const S: string): Integer;
   public
@@ -156,9 +163,12 @@ type
     property CoverPath: string read FCoverPath write FCoverPath;
   end;
 
-{ The themes: light, sepia, dark. }
+{ The themes: Epubunum's (Light, Dark, Sepia, Black, High contrast, the
+  four e-ink ones), in their table's order. }
 function ThemeCount: Integer;
 function GetTheme(AIndex: Integer): TTheme;
+{ The theme named (or its id), -1 none. }
+function ThemeByName(const AName: string): Integer;
 
 procedure SetDrawRgb(ARenderer: PSDL_Renderer; AColor: Cardinal; AAlpha: Byte = 255);
 function RgbColor(AColor: Cardinal): UInt32;
@@ -167,34 +177,54 @@ implementation
 
 const
   PARA_SPACING = 0.55;   // em below a paragraph
-  MAX_COLUMN_EM = 34;    // a comfortable line, even on a wide monitor
   KEEP_SCREENS = 1;      // textures kept this many screens above and below
 
 function ThemeCount: Integer;
 begin
-  Result := 3;
+  Result := Length(THEMES);
+end;
+
+function MixRgb(A, B: Cardinal; T: Double): Cardinal;
+var
+  I: Integer;
+begin
+  // A towards B by T (0..1), channel by channel
+  Result := 0;
+  for I := 0 to 2 do
+    Result := Result or (Cardinal(Round(((A shr (8 * I)) and $FF) * (1 - T) + ((B shr (8 * I)) and $FF) * T)) shl (8 * I));
 end;
 
 function GetTheme(AIndex: Integer): TTheme;
+var
+  D: TThemeDef;
 begin
-  case AIndex mod ThemeCount of
-    0:
-      begin
-        Result.Name := 'Light';
-        Result.Bg := $FBFAF7; Result.Fg := $1E1E1E; Result.Dim := $7A7A7A;
-        Result.Mark := $FFD54F; Result.MarkUnit := $FFF3C4; Result.Link := $1F5FA8; Result.Bar := $EDEAE3;
-      end;
-    1:
-      begin
-        Result.Name := 'Sepia';
-        Result.Bg := $F4ECD8; Result.Fg := $3B2F22; Result.Dim := $8A7A64;
-        Result.Mark := $E8B65A; Result.MarkUnit := $EEDDB4; Result.Link := $7A4A12; Result.Bar := $E8DDC2;
-      end;
-  else
-    Result.Name := 'Dark';
-    Result.Bg := $141414; Result.Fg := $D8D4CC; Result.Dim := $8A8680;
-    Result.Mark := $7A5C00; Result.MarkUnit := $3A3320; Result.Link := $8AB4F8; Result.Bar := $222222;
-  end;
+  D := THEMES[((AIndex mod ThemeCount) + ThemeCount) mod ThemeCount];
+  Result.Name := D.Name;
+  Result.Bg := D.Page;
+  Result.Fg := D.Text;
+  Result.Mark := D.WordLit;
+  Result.MarkUnit := D.SentenceLit;
+  Result.Link := D.Link;
+  Result.Menu := D.Menu;
+  Result.MenuChosen := D.MenuChosen;
+  Result.Accent := D.Accent;
+  Result.Dark := D.Dark;
+  Result.WordMark := D.WordMark;
+  Result.SentenceMark := D.SentenceMark;
+  // not roles of their own: the foot's strip a shade off the page, its
+  // words part way to the text
+  Result.Bar := MixRgb(D.Page, D.Text, 0.07);
+  Result.Dim := MixRgb(D.Page, D.Text, 0.6);
+end;
+
+function ThemeByName(const AName: string): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to High(THEMES) do
+    if SameText(THEMES[I].Name, AName) or SameText(THEMES[I].Id, AName) then
+      Exit(I);
 end;
 
 procedure SetDrawRgb(ARenderer: PSDL_Renderer; AColor: Cardinal; AAlpha: Byte);
@@ -833,8 +863,13 @@ begin
   FBlockLine := nil;
   if (FLayout = nil) or (FWidth <= 0) then
     Exit;
-  Margin := Max(12, Round(FFontPx * 1.1));
-  FColWidth := Min(FWidth - 2 * Margin, Round(FFontPx * MAX_COLUMN_EM));
+  // the margins by the view's width, not the text's size (0.0.14: 1.1 em
+  // a side - 62 px at 56 px text; the owner: "Looks narrower at high font
+  // sizes"): a fiftieth of the width a side, 12 px at least
+  Margin := Max(12, FWidth div 50);
+  // the text flows to the view's width (0.0.10 and before: at most 34
+  // ems - half a wide monitor)
+  FColWidth := FWidth - 2 * Margin;
   FColLeft := (FWidth - FColWidth) div 2;
   SetLength(FBlockLine, FLayout.BlockCount);
   Y := Round(FFontPx * 1.2);
@@ -1091,7 +1126,15 @@ begin
   SDL_RenderFillRect(FRenderer, @R);
 end;
 
-procedure TPageView.WordRects(AWord: Integer; ACore: Boolean; AColor: Cardinal);
+procedure TPageView.FrameRgb(AColor: Cardinal; X, Y, W, H, AThick: Integer);
+begin
+  FillRgb(AColor, X, Y, W, AThick);
+  FillRgb(AColor, X, Y + H - AThick, W, AThick);
+  FillRgb(AColor, X, Y, AThick, H);
+  FillRgb(AColor, X + W - AThick, Y, AThick, H);
+end;
+
+procedure TPageView.WordRects(AWord: Integer; ACore: Boolean; AColor: Cardinal; AMark: TWordMark);
 var
   B, L, K, St, Ln, First1, Last1, A, E, X1, X2, Top, Pad: Integer;
   Txt: string;
@@ -1124,7 +1167,13 @@ begin
           Continue;
         X1 := FPieces[K].X + TextWidth(FPieces[K].Font, Copy(FPieces[K].Text, 1, A - FPieces[K].Start - 1));
         X2 := FPieces[K].X + TextWidth(FPieces[K].Font, Copy(FPieces[K].Text, 1, E - FPieces[K].Start));
-        FillRgb(AColor, X1 - Pad, FTop + Top + Pad div 2, X2 - X1 + 2 * Pad, FLines[L].Height - Pad);
+        // the theme's word mark: its colour behind it, a frame in the
+        // text's colour round it, or both
+        if AMark <> wmBox then
+          FillRgb(AColor, X1 - Pad, FTop + Top + Pad div 2, X2 - X1 + 2 * Pad, FLines[L].Height - Pad);
+        if AMark <> wmFill then
+          FrameRgb(FTheme.Fg, X1 - Pad, FTop + Top + Pad div 2, X2 - X1 + 2 * Pad, FLines[L].Height - Pad,
+            Max(1, FFontPx div 16));
       end;
     Inc(L);
   end;
@@ -1151,8 +1200,9 @@ begin
     if FLines[L].HasTex and ((FLines[L].Y + FLines[L].Height < FScroll - KEEP_SCREENS * FHeight)
       or (FLines[L].Y > FScroll + (KEEP_SCREENS + 1) * FHeight)) then
       FreeLineTex(L);
-  // the clip being read: pale, its gaps filled so it reads as one band
-  if (FUnitFirst >= 0) and (FUnitLast >= FUnitFirst) then
+  // the sentence (or phrase) being read: pale, its gaps filled so it
+  // reads as one band - or a line under it (the e-ink themes), or nothing
+  if (FUnitFirst >= 0) and (FUnitLast >= FUnitFirst) and (FTheme.SentenceMark <> smNone) then
     for L := First to Min(Last, FLineCount - 1) do
     begin
       Ln := FLines[L];
@@ -1164,13 +1214,17 @@ begin
           W := FPieces[K].W;
           if (K < Ln.First + Ln.Count - 1) and (FPieces[K + 1].Word >= FUnitFirst) and (FPieces[K + 1].Word <= FUnitLast) then
             W := FPieces[K + 1].X - FPieces[K].X;
-          FillRgb(FTheme.MarkUnit, FPieces[K].X, ATop + Ln.Y - Round(FScroll), W, Ln.Height);
+          if FTheme.SentenceMark = smUnderline then
+            FillRgb(FTheme.Fg, FPieces[K].X, ATop + Ln.Y - Round(FScroll) + Ln.Base + Max(2, FFontPx div 8), W,
+              Max(1, FFontPx div 14))
+          else
+            FillRgb(FTheme.MarkUnit, FPieces[K].X, ATop + Ln.Y - Round(FScroll), W, Ln.Height);
         end;
     end;
   // the word being read: strong
   if (FWordFirst >= 0) and (FWordLast >= FWordFirst) and (FWordLast - FWordFirst < 200) then
     for K := FWordFirst to FWordLast do
-      WordRects(K, True, FTheme.Mark);
+      WordRects(K, True, FTheme.Mark, FTheme.WordMark);
   for L := First to Min(Last, FLineCount - 1) do
   begin
     Ln := FLines[L];
