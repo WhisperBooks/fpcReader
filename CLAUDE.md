@@ -82,6 +82,12 @@ This file keeps what a session needs that the README does not.
   values compared); 3.5 s -> 2.1 s here. Next, if wanted: the documents'
   text and the SMIL read on the Pi's four cores (lib/, a larger change).
 
+- fpcReader 0.0.6 on the Pi (23:43): The Way of Kings opened from its
+  caches in 349 ms (book 331 ms, clip map 12 ms from the cache); first
+  open 11.8 s. Epubunum 762: the first open on every core (FPC only -
+  EpubThreads, EpubCoreCount; the same index bytes at any thread count,
+  x86-64 and arm64); 0.0.7 logs the cores and takes --threads N.
+
 ## Known, to do
 
 - Gapless (0.0.6): when a file is loaded, the next audio file (from its

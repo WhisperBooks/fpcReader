@@ -12,6 +12,8 @@
     --font-px N             text size in pixels (Ctrl +/- changes it)
     --ao NAME               mpv's audio output (null = no sound)
     --play                  start playing at once
+    --threads N             threads for a book's first open (0 = one a
+                            core, the default; 1 = one thread)
     --word N                start at word N of the book
     --screenshot FILE.ppm   a picture of the screen after --after seconds,
     --after SECONDS         then quit (a test aid)
@@ -32,7 +34,7 @@ uses
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.6';
+  VERSION = '0.0.7';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp);
@@ -1539,6 +1541,12 @@ begin
     end
     else if Arg = '--play' then
       PlayAtStart := True
+    else if (Arg = '--threads') and (I < ParamCount) then
+    begin
+      // Epubunum's threads for a first open: 0 = one a core, 1 = none
+      Inc(I);
+      EpubThreads := StrToIntDef(ParamStr(I), 0);
+    end
     else if (Arg = '--word') and (I < ParamCount) then
     begin
       Inc(I);
@@ -1575,6 +1583,10 @@ begin
     + ' for ' + {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%});
   Log('log: ' + LogPath + '; settings: ' + FSettings.FileName + '; cache: ' + FCacheDir);
   Log('command line:' + CommandLineText);
+  if EpubThreads = 0 then
+    Log('cores: %d - a first open on %d threads (Epubunum)', [EpubCoreCount, Min(16, EpubCoreCount)])
+  else
+    Log('cores: %d - a first open on at most %d thread(s) (--threads)', [EpubCoreCount, EpubThreads]);
   if BookArg = '' then
     BookArg := FSettings.ReadString('book', 'last', '');
   if BookArg = '' then

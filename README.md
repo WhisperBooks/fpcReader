@@ -44,6 +44,8 @@ submodule, FastMM5, is for Delphi on Windows) fetches it, and after a
     --font-px N             text size in pixels
     --ao NAME               mpv's audio output (null = no sound)
     --play                  start playing at once
+    --threads N             threads for a book's first open (0 = one a
+                            core, the default; 1 = one thread)
     --word N                start at word N of the book
     --screenshot FILE.ppm   a picture of the screen after --after seconds, then quit
     --after SECONDS         (a test aid)
