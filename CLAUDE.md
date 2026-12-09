@@ -88,6 +88,27 @@ This file keeps what a session needs that the README does not.
   EpubThreads, EpubCoreCount; the same index bytes at any thread count,
   x86-64 and arm64); 0.0.7 logs the cores and takes --threads N.
 
+- 0.0.7 + Epubunum 762 on the Pi 5 (2026-12-09 00:04): The Way of
+  Kings' FIRST open 4.2 s on 4 threads (book 1.69 s, text 1.53 s, index
+  0.42 s, clip map 0.54 s) - 15.0 s with 0.0.5; then 0.38 s from the
+  caches. Seen: "cores: 4".
+- BLUETOOTH on the Pi 5 (00:11 - 00:16, the owner's headphones, PipeWire,
+  mpv v0.40.0's default output): plays; "The highlight is accurate" (mpv
+  allows for the output's delay); the headphones' play / pause works
+  "- lot of lag though" (which control, how long, HDMI too - asked).
+- 0.0.8: THE PLACE. The kept word is lit on opening (FPlaceWord,
+  ShowPlace) and Space with nothing loaded plays from it when it is on
+  the screen (the owner 00:16: "It's not starting on the last word" -
+  0.0.7 played from the top of the page, and a quit without playing
+  saved the top of the page: the place crept back each time). SavePlace:
+  the word being read, else the kept place if on the screen, else the
+  top of the page. The keys: the help shown once on the first run
+  ("keysshown" in the ini), "H: keys" in the footer (the owner: "no
+  control by keyboard I can see other than space").
+- NO PI ZERO W (the owner 00:06): 64-bit Pis only (the Zero 2 W the
+  smallest) - no 32-bit (armhf) build, so no pread64 for books over
+  2 GB on 32-bit.
+
 ## Known, to do
 
 - Gapless (0.0.6): when a file is loaded, the next audio file (from its

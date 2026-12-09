@@ -34,7 +34,7 @@ uses
   Epub.Layout, Epub.Book;
 
 const
-  VERSION = '0.0.7';
+  VERSION = '0.0.8';
 
 type
   TOverlay = (ovNone, ovContents, ovHelp);
@@ -91,6 +91,7 @@ type
     FScaleX, FScaleY: Double;
     FFollowing: Boolean;
     FReadingWord: Integer;                // book word being read, -1
+    FPlaceWord: Integer;                  // the place kept (opened at; Space resumes there), -1
     FLastHighlightKey: Int64;
     FDirty, FQuit: Boolean;
     FToast: string;
@@ -138,6 +139,8 @@ type
     procedure SavePlace;
     function TocTitle: string;
     function CurrentWord: Integer;
+    function PlaceVisible: Boolean;
+    procedure ShowPlace;
     function FirstTextDocument: Integer;
     function TocIndexAt(AWord: Integer): Integer;
     procedure JumpToWord(AWord: Integer);
@@ -420,6 +423,7 @@ begin
   inherited;
   FDoc := -1;
   FReadingWord := -1;
+  FPlaceWord := -1;
   FFollowing := True;
   FScaleX := 1;
   FScaleY := 1;
@@ -564,6 +568,30 @@ begin
   FSettings.WriteString('book', 'last', FBookFile);
 end;
 
+function TReader.PlaceVisible: Boolean;
+var
+  Y: Integer;
+begin
+  // the kept place on the screen now (not scrolled away, not another chapter)
+  Result := False;
+  if (FPlaceWord < 0) or (FPlaceWord >= FBook.WordCount) or (FBook.Words[FPlaceWord].Document <> FDoc) then
+    Exit;
+  Y := FPage.WordY(FPlaceWord - FBook.Documents[FDoc].FirstWord);
+  Result := (Y >= FPage.Scroll) and (Y < FPage.Scroll + FPage.Height);
+end;
+
+procedure TReader.ShowPlace;
+var
+  L: Integer;
+begin
+  // the kept place lit, as the word to go on from (until something plays)
+  if (FPlaceWord < 0) or (FPlaceWord >= FBook.WordCount) or (FBook.Words[FPlaceWord].Document <> FDoc)
+    or ((FPlayer <> nil) and (FPlayer.Loaded <> '')) then
+    Exit;
+  L := FPlaceWord - FBook.Documents[FDoc].FirstWord;
+  FPage.SetHighlight(-1, -1, L, L);
+end;
+
 function TReader.FirstTextDocument: Integer;
 var
   I: Integer;
@@ -646,6 +674,7 @@ begin
     Log(Format('document %d: %d blocks, %d words, laid out in %d ms (%s)',
       [ADoc, FLayout.BlockCount, FLayout.WordCount, GetTickCount64 - T0,
        BoolToStr(FBook.LastLayoutTimes.Cached, 'from the cache', 'parsed')]));
+    ShowPlace;
   end;
   if AWord >= 0 then
   begin
@@ -802,10 +831,16 @@ begin
   end;
   if FPlayer.Loaded = '' then
   begin
-    // nothing loaded: what is on the screen is what plays
-    W := FPage.FirstVisibleWord;
-    if W >= 0 then
-      W := W + FBook.Documents[FDoc].FirstWord;
+    // nothing loaded: the kept place when it is on the screen (the word
+    // read last time), else what is at the top of the page
+    if PlaceVisible then
+      W := FPlaceWord
+    else
+    begin
+      W := FPage.FirstVisibleWord;
+      if W >= 0 then
+        W := W + FBook.Documents[FDoc].FirstWord;
+    end;
     PlayFromWord(W);
   end
   else
@@ -1322,11 +1357,11 @@ begin
   if FBook.WordCount > 0 then
     Pct := Round(100 * (FBook.Documents[FDoc].FirstWord + W) / FBook.WordCount);
   if not FHasSound then
-    State := ''
+    State := 'H: keys'
   else if FPlayer.Loaded = '' then
-    State := 'Space: play'
+    State := 'Space: play   H: keys'
   else if FPlayer.Paused then
-    State := 'Paused'
+    State := 'Paused   H: keys'
   else
     State := 'Playing';
   if FHasSound then
@@ -1484,12 +1519,15 @@ procedure TReader.SavePlace;
 var
   W: Integer;
 begin
-  if (FBook <> nil) and (FDoc >= 0) and (FPage <> nil) then
-    Log('quit: place kept');
   if (FBook = nil) or (FDoc < 0) or (FPage = nil) then
     Exit;
+  // the word being read; else the kept place if it is still on the
+  // screen (opening and quitting must not move it - 0.0.7 moved it back
+  // to the top of the page each time); else the top of the page
   if (FReadingWord >= 0) and FFollowing then
     W := FReadingWord
+  else if PlaceVisible then
+    W := FPlaceWord
   else
   begin
     W := FPage.FirstVisibleWord;
@@ -1497,7 +1535,10 @@ begin
       W := W + FBook.Documents[FDoc].FirstWord;
   end;
   if W >= 0 then
+  begin
     FSettings.WriteInteger('places', FBookKey, W);
+    Log('place kept: word %d', [W]);
+  end;
 end;
 
 procedure TReader.Run;
@@ -1694,9 +1735,20 @@ begin
   if StartWord < 0 then
     StartWord := FSettings.ReadInteger('places', FBookKey, -1);
   if (StartWord >= 0) and (StartWord < FBook.WordCount) then
-    ShowWord(StartWord)
+  begin
+    FPlaceWord := StartWord;
+    Log('place: word %d', [StartWord]);
+    ShowWord(StartWord);
+    ShowPlace;
+  end
   else if Length(FBook.Documents) > 0 then
     ShowDocument(0, -1);
+  // the keys, once: nothing on the screen says they are there
+  if not FSettings.ReadBool('view', 'keysshown', False) then
+  begin
+    FOverlay := ovHelp;
+    FSettings.WriteBool('view', 'keysshown', True);
+  end;
   if FPlayer <> nil then
     FPlayer.SetSpeed(FSpeed);
   if PlayAtStart then
